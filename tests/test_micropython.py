@@ -52,10 +52,12 @@ class MicroPythonInterop(unittest.TestCase):
                 if os.path.exists("/dev/sensor"):
                     break
                 time.sleep(0.05)
-            self.assertEqual(open("/dev/sensor").read(), "21.50\n")
+            with open("/dev/sensor") as f:
+                self.assertEqual(f.read(), "21.50\n")
             with open("/dev/sensor", "w") as f:
                 f.write("30")
-            self.assertEqual(open("/dev/sensor").read(), "25.75\n")
+            with open("/dev/sensor") as f:
+                self.assertEqual(f.read(), "25.75\n")
             with self.assertRaises(OSError) as cm:
                 with open("/dev/sensor", "w") as f:
                     f.write("not a number")
@@ -108,6 +110,22 @@ class MicroPythonInterop(unittest.TestCase):
                 capture_output=True, text=True, timeout=10)
             t.join(10)
             self.assertIn("b'cpython:mp'", out.stdout, out.stderr)
+
+    def test_send_timeout_and_raw(self):
+        code = ("import qnx\n"
+                "ch = qnx.Channel('mp-t4')\n"
+                "while True:\n"
+                "    ch.receive().reply(b'ok', 0)\n")
+        p = mp_server(code, name="mp-t4")
+        try:
+            with qnxpy.open("mp-t4") as c:
+                self.assertEqual(c.send(b"x", reply_size=2, raw=True), (0, b"ok"))
+            out = subprocess.run([MP, "-c",
+                "import qnx\nc=qnx.open('mp-t4')\nprint(c.send(b'q', 8, None, True))\n"],
+                capture_output=True, text=True, timeout=10)
+            self.assertIn("(0,", out.stdout + out.stderr)
+        finally:
+            stop(p)
 
     def test_unanswered_message_gets_eio(self):
         code = ("import qnx, gc\n"

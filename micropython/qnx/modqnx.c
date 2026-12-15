@@ -69,14 +69,22 @@ typedef struct {
     mp_obj_base_t base;
     int rcvid;
     int pid;
+    int scoid;
     bool replied;
     mp_obj_t data;
 } qnx_msg_obj_t;
 
+static mp_obj_t reply_result(int r, int err)
+{
+    if (r != -1) return mp_const_true;
+    if (err == ESRCH) return mp_const_false;      /* sender already gone */
+    raise_errno(err);
+}
+
 static void msg_check(qnx_msg_obj_t *m)
 {
     if (m->replied)
-        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("message was already replied to"));
+        mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("message already answered or expired"));
 }
 
 static mp_obj_t msg_reply(size_t n_args, const mp_obj_t *args)
@@ -88,9 +96,8 @@ static mp_obj_t msg_reply(size_t n_args, const mp_obj_t *args)
         mp_get_buffer_raise(args[1], &b, MP_BUFFER_READ);
     long status = n_args > 2 && args[2] != mp_const_none ? mp_obj_get_int(args[2]) : (long)b.len;
     m->replied = true;
-    if (MsgReply(m->rcvid, status, b.buf, b.len) == -1)
-        raise_errno(errno);
-    return mp_const_none;
+    int r = MsgReply(m->rcvid, status, b.buf, b.len);
+    return reply_result(r, errno);
 }
 static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(msg_reply_obj, 1, 3, msg_reply);
 
@@ -99,9 +106,8 @@ static mp_obj_t msg_error(mp_obj_t self_in, mp_obj_t err)
     qnx_msg_obj_t *m = MP_OBJ_TO_PTR(self_in);
     msg_check(m);
     m->replied = true;
-    if (MsgError(m->rcvid, mp_obj_get_int(err)) == -1)
-        raise_errno(errno);
-    return mp_const_none;
+    int r = MsgError(m->rcvid, mp_obj_get_int(err));
+    return reply_result(r, errno);
 }
 static MP_DEFINE_CONST_FUN_OBJ_2(msg_error_obj, msg_error);
 
@@ -144,6 +150,7 @@ typedef struct {
     mp_obj_base_t base;
     int chid;
     name_attach_t *att;
+    qnx_msg_obj_t *last;      /* most recent message; failed with EIO if unanswered at next receive */
 } qnx_chan_obj_t;
 
 static const mp_obj_type_t qnx_chan_type;
@@ -153,12 +160,14 @@ static mp_obj_t chan_make_new(const mp_obj_type_t *type, size_t n_args, size_t n
     mp_arg_check_num(n_args, n_kw, 0, 1, false);
     qnx_chan_obj_t *c = mp_obj_malloc_with_finaliser(qnx_chan_obj_t, type);
     c->att = NULL;
+    c->chid = -1;
+    c->last = NULL;
     if (n_args == 1 && args[0] != mp_const_none) {
         c->att = name_attach(NULL, mp_obj_str_get_str(args[0]), 0);
         if (!c->att) raise_errno(errno);
         c->chid = c->att->chid;
     } else {
-        c->chid = ChannelCreate(0);
+        c->chid = ChannelCreate(_NTO_CHF_DISCONNECT | _NTO_CHF_UNBLOCK);
         if (c->chid == -1) raise_errno(errno);
     }
     return MP_OBJ_FROM_PTR(c);
@@ -176,11 +185,17 @@ static MP_DEFINE_CONST_FUN_OBJ_1(chan_close_obj, chan_close);
 static mp_obj_t chan_receive_impl(qnx_chan_obj_t *c, long long ns)
 {
     if (c->chid == -1) mp_raise_ValueError(MP_ERROR_TEXT("channel is closed"));
+    /* One outstanding message at a time: never leave a sender blocked. */
+    if (c->last && !c->last->replied) {
+        c->last->replied = true;
+        MsgError(c->last->rcvid, EIO);
+    }
+    c->last = NULL;
     union { struct _pulse p; char b[512]; } buf;
     for (;;) {
         struct _msg_info info;
-        qp_arm_timeout(ns, _NTO_TIMEOUT_RECEIVE);
         MP_THREAD_GIL_EXIT();
+        qp_arm_timeout(ns, _NTO_TIMEOUT_RECEIVE);
         int rcvid = MsgReceive(c->chid, &buf, sizeof buf, &info);
         int err = errno;
         MP_THREAD_GIL_ENTER();
@@ -190,6 +205,9 @@ static mp_obj_t chan_receive_impl(qnx_chan_obj_t *c, long long ns)
             raise_errno(err);
         }
         if (rcvid == 0) {
+            if (buf.p.code == _PULSE_CODE_UNBLOCK) {
+                continue;     /* only possible for a message we already failed */
+            }
             if (buf.p.code == _PULSE_CODE_DISCONNECT) { ConnectDetach(buf.p.scoid); continue; }
             if (buf.p.code < 0) continue;
             qnx_pulse_obj_t *p = mp_obj_malloc(qnx_pulse_obj_t, &qnx_pulse_type);
@@ -197,26 +215,35 @@ static mp_obj_t chan_receive_impl(qnx_chan_obj_t *c, long long ns)
             p->value = buf.p.value.sival_int;
             return MP_OBJ_FROM_PTR(p);
         }
-        if (info.msglen >= 2) {
+        if (c->att && info.msglen >= (ssize_t)sizeof(struct _io_connect)) {
             uint16_t t; memcpy(&t, buf.b, 2);
             if (t == _IO_CONNECT) { MsgReply(rcvid, EOK, NULL, 0); continue; }
             if (t > _IO_CONNECT && t <= _IO_MAX) { MsgError(rcvid, ENOSYS); continue; }
         }
         size_t total = info.srcmsglen, got = (size_t)info.msglen < sizeof buf ? (size_t)info.msglen : sizeof buf;
-        vstr_t v;
-        vstr_init_len(&v, total);
-        memcpy(v.buf, buf.b, got);
-        if (total > got && MsgRead(rcvid, v.buf + got, total - got, got) < 0) {
-            int e = errno;
-            MsgError(rcvid, e);
-            vstr_clear(&v);
-            raise_errno(e);
+        qnx_msg_obj_t *m;
+        nlr_buf_t nlr;
+        if (nlr_push(&nlr) == 0) {               /* allocation may raise MemoryError */
+            vstr_t v;
+            vstr_init_len(&v, total);
+            memcpy(v.buf, buf.b, got);
+            if (total > got && MsgRead(rcvid, v.buf + got, total - got, got) < 0) {
+                int e = errno;
+                vstr_clear(&v);
+                mp_raise_OSError(e);
+            }
+            m = mp_obj_malloc_with_finaliser(qnx_msg_obj_t, &qnx_msg_type);
+            m->rcvid = rcvid;
+            m->pid = info.pid;
+            m->scoid = info.scoid;
+            m->replied = false;
+            m->data = mp_obj_new_bytes_from_vstr(&v);
+            nlr_pop();
+        } else {
+            MsgError(rcvid, ENOMEM);              /* don't strand the sender */
+            nlr_jump(nlr.ret_val);
         }
-        qnx_msg_obj_t *m = mp_obj_malloc_with_finaliser(qnx_msg_obj_t, &qnx_msg_type);
-        m->rcvid = rcvid;
-        m->pid = info.pid;
-        m->replied = false;
-        m->data = mp_obj_new_bytes_from_vstr(&v);
+        c->last = m;
         return MP_OBJ_FROM_PTR(m);
     }
 }
@@ -293,26 +320,32 @@ static mp_obj_t conn_send(size_t n_args, const mp_obj_t *args)
     if (c->coid == -1) mp_raise_ValueError(MP_ERROR_TEXT("connection is closed"));
     mp_buffer_info_t b;
     mp_get_buffer_raise(args[1], &b, MP_BUFFER_READ);
-    size_t rsz = n_args > 2 ? mp_obj_get_int(args[2]) : 4096;
+    mp_int_t rsz_i = n_args > 2 ? mp_obj_get_int(args[2]) : 4096;
+    if (rsz_i < 0) mp_raise_ValueError(MP_ERROR_TEXT("reply_size must be >= 0"));
+    size_t rsz = rsz_i;
     long long ns = to_ns(n_args > 3 ? args[3] : mp_const_none);
+    bool raw = n_args > 4 && mp_obj_is_true(args[4]);
     vstr_t v;
     vstr_init_len(&v, rsz);
-    for (;;) {
-        qp_arm_timeout(ns, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY);
-        MP_THREAD_GIL_EXIT();
-        long st = MsgSend(c->coid, b.buf, b.len, v.buf, rsz);
-        int err = errno;
-        MP_THREAD_GIL_ENTER();
-        if (st == -1) {
-            if (err == EINTR) { mp_handle_pending(true); continue; }
-            vstr_clear(&v);
-            raise_errno(err);
-        }
-        v.len = (size_t)st < rsz ? (size_t)st : rsz;
-        return mp_obj_new_bytes_from_vstr(&v);
+    MP_THREAD_GIL_EXIT();
+    qp_arm_timeout(ns, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY);
+    long st = MsgSend(c->coid, b.buf, b.len, v.buf, rsz);
+    int err = errno;
+    MP_THREAD_GIL_ENTER();
+    if (st == -1) {
+        vstr_clear(&v);
+        if (err == EINTR) mp_handle_pending(true);   /* Ctrl-C -> KeyboardInterrupt */
+        if (err == EINTR && ns >= 0) err = ETIMEDOUT;
+        raise_errno(err);                              /* never resend: the server may have it */
     }
+    if (raw) {
+        mp_obj_t t[2] = { mp_obj_new_int(st), mp_obj_new_bytes_from_vstr(&v) };
+        return mp_obj_new_tuple(2, t);
+    }
+    v.len = st < 0 ? 0 : ((size_t)st < rsz ? (size_t)st : rsz);
+    return mp_obj_new_bytes_from_vstr(&v);
 }
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(conn_send_obj, 2, 4, conn_send);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(conn_send_obj, 2, 5, conn_send);
 
 static mp_obj_t conn_pulse(size_t n_args, const mp_obj_t *args)
 {
@@ -454,6 +487,12 @@ static void req_done(qnx_req_obj_t *q, int rc)
 {
     q->req.pending = 0;
     if (rc == -1) {
+        if (errno == ESRCH)
+            return;                              /* client already gone */
+        if (errno == ERANGE) {
+            q->req.pending = 1;
+            mp_raise_ValueError(MP_ERROR_TEXT("a write must accept at least 1 byte"));
+        }
         if (errno == EINVAL)
             mp_raise_msg(&mp_type_RuntimeError, MP_ERROR_TEXT("request expired: answer it before waiting for the next one"));
         raise_errno(errno);

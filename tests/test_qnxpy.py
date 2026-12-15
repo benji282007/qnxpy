@@ -81,11 +81,58 @@ class MessagePassing(unittest.TestCase):
         self.assertGreater(time.monotonic() - t0, 0.15)
 
     def test_send_timeout(self):
-        holder = []
-        serve(lambda: holder.append(self.ch.receive()))   # receive, never reply
+        # The server holds the message and keeps receiving; the client's
+        # timeout reaches it as an unblock pulse and qnxpy releases the client.
+        held = []
+        def srv():
+            while True:
+                m = self.ch.receive(timeout=3)
+                if m is None or not isinstance(m, qnxpy.Message):
+                    break
+                held.append(m)
+        serve(srv)
+        t0 = time.monotonic()
         with self.assertRaises(TimeoutError):
             self.conn.send(b"x", timeout=0.3)
-        holder.clear()
+        self.assertLess(time.monotonic() - t0, 2)
+        time.sleep(0.2)
+        self.assertFalse(held[0].reply(b"late"))          # sender is gone: False, no exception
+
+    def test_reply_to_vanished_sender_returns_false(self):
+        code = ("import qnxpy,sys\n"
+                "c=qnxpy.connect(%d,%d)\n"
+                "c.send(b'hi')\n") % (os.getpid(), self.ch.chid)
+        held = []
+        def srv():                               # keep receiving: the kill arrives
+            while True:                          # as an unblock pulse we must see
+                m = self.ch.receive(timeout=3)
+                if m is None:
+                    break
+                if isinstance(m, qnxpy.Message):
+                    held.append(m)
+        serve(srv)
+        p = subprocess.Popen([sys.executable, "-c", code])
+        for _ in range(100):
+            if held:
+                break
+            time.sleep(0.05)
+        p.kill()
+        p.wait(5)                                # the client can exit promptly
+        time.sleep(0.2)
+        self.assertFalse(held[0].reply(b"too late"))
+
+    def test_payload_starting_like_io_connect_is_delivered(self):
+        # 0x0100 is _IO_CONNECT; unnamed channels must not filter user data
+        def srv():
+            m = self.ch.receive(timeout=5)
+            m.reply(m.data)
+        serve(srv)
+        self.assertEqual(self.conn.send(b"\x00\x01abc"), b"\x00\x01abc")
+
+    def test_raw_send_returns_status(self):
+        serve(lambda: self.ch.receive(timeout=5).reply(b"payload", status=0))
+        st, data = self.conn.send(b"x", reply_size=7, raw=True)
+        self.assertEqual((st, data), (0, b"payload"))
 
     def test_unreplied_message_gets_eio(self):
         def srv():
@@ -298,6 +345,33 @@ class ResourceManager(unittest.TestCase):
         p.stdout.close()
         time.sleep(0.2)
         self.assertFalse(os.path.exists("/dev/qnxpy-kill"))
+
+    def test_zero_write_ack_rejected(self):
+        errs = []
+        def h(r):
+            if getattr(self, "stop", 0):
+                return False
+            if r.kind == "write":
+                try:
+                    r.reply(0)
+                except ValueError:
+                    errs.append(1)
+                    r.reply()
+            else:
+                r.reply(b"")
+        self.start(h)
+        fd = os.open(self.path, os.O_WRONLY)
+        try:
+            self.assertEqual(os.write(fd, b"abc"), 3)
+        finally:
+            os.close(fd)
+        self.assertEqual(errs, [1])
+
+    def test_close_while_waiting_is_refused(self):
+        self.start(lambda r: False if getattr(self, "stop", 0) else r.reply(b""))
+        time.sleep(0.2)
+        with self.assertRaises(RuntimeError):
+            self.rm.close()
 
     def test_relative_path_rejected(self):
         with self.assertRaises(ValueError):

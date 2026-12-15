@@ -66,18 +66,47 @@ static PyTypeObject PulseType = {
 /* ------------------------------------------------------------------ */
 /* Message (received, awaiting reply)                                  */
 /* ------------------------------------------------------------------ */
-typedef struct {
+struct ChannelObject;
+
+typedef struct MessageObject {
     PyObject_HEAD
     int rcvid;
     int pid;
+    int scoid;
     int replied;
+    int gone;                                 /* sender unblocked/disconnected */
     PyObject *data;
+    struct ChannelObject *ch;                 /* strong ref while outstanding */
+    struct MessageObject *prev, *next;        /* channel's outstanding list */
 } MessageObject;
+
+typedef struct ChannelObject {
+    PyObject_HEAD
+    int chid;
+    name_attach_t *att;
+    PyObject *name;
+    MessageObject *outstanding;               /* received, not yet answered */
+} ChannelObject;
+
+/* Mark a message answered and drop it from its channel's outstanding list. */
+static void msg_settle(MessageObject *m)
+{
+    m->replied = 1;
+    if (m->ch) {
+        if (m->prev) m->prev->next = m->next; else m->ch->outstanding = m->next;
+        if (m->next) m->next->prev = m->prev;
+        m->prev = m->next = NULL;
+        ChannelObject *ch = m->ch;
+        m->ch = NULL;
+        Py_DECREF((PyObject *)ch);
+    }
+}
 
 static void Message_dealloc(MessageObject *m)
 {
     if (!m->replied && m->rcvid > 0)
         MsgError(m->rcvid, EIO);     /* never leave a sender blocked forever */
+    msg_settle(m);
     Py_XDECREF(m->data);
     Py_TYPE(m)->tp_free((PyObject *)m);
 }
@@ -85,10 +114,20 @@ static void Message_dealloc(MessageObject *m)
 static int check_unreplied(MessageObject *m)
 {
     if (m->replied) {
-        PyErr_SetString(PyExc_RuntimeError, "message was already replied to");
+        PyErr_SetString(PyExc_RuntimeError,
+                        "message was already answered (or its sender was unblocked/disconnected)");
         return 0;
     }
     return 1;
+}
+
+/* MsgReply/MsgError result: True if delivered, False if the sender is gone. */
+static PyObject *reply_result(int r, int err)
+{
+    if (r != -1) Py_RETURN_TRUE;
+    if (err == ESRCH) Py_RETURN_FALSE;        /* client died, timed out or was signalled */
+    errno = err;
+    return PyErr_SetFromErrno(PyExc_OSError);
 }
 
 static PyObject *Message_reply(MessageObject *m, PyObject *args, PyObject *kw)
@@ -98,29 +137,29 @@ static PyObject *Message_reply(MessageObject *m, PyObject *args, PyObject *kw)
     PyObject *st = Py_None;
     if (!PyArg_ParseTupleAndKeywords(args, kw, "|y*O", kwl, &b, &st))
         return NULL;
+    if (m->gone) { PyBuffer_Release(&b); Py_RETURN_FALSE; }
     if (!check_unreplied(m)) { PyBuffer_Release(&b); return NULL; }
     long status = st == Py_None ? (long)b.len : PyLong_AsLong(st);
     if (status == -1 && PyErr_Occurred()) { PyBuffer_Release(&b); return NULL; }
-    int r;
+    int r, err = 0;
+    msg_settle(m);
     Py_BEGIN_ALLOW_THREADS
     r = MsgReply(m->rcvid, status, b.buf, b.len);
+    if (r == -1) err = errno;
     Py_END_ALLOW_THREADS
     PyBuffer_Release(&b);
-    m->replied = 1;
-    if (r == -1)
-        return PyErr_SetFromErrno(PyExc_OSError);
-    Py_RETURN_NONE;
+    return reply_result(r, err);
 }
 
 static PyObject *Message_error(MessageObject *m, PyObject *arg)
 {
     int e = PyLong_AsLong(arg);
     if (e == -1 && PyErr_Occurred()) return NULL;
+    if (m->gone) Py_RETURN_FALSE;
     if (!check_unreplied(m)) return NULL;
-    m->replied = 1;
-    if (MsgError(m->rcvid, e) == -1)
-        return PyErr_SetFromErrno(PyExc_OSError);
-    Py_RETURN_NONE;
+    msg_settle(m);
+    int r = MsgError(m->rcvid, e);
+    return reply_result(r, r == -1 ? errno : 0);
 }
 
 static PyObject *Message_get_type(MessageObject *m, void *c)
@@ -140,9 +179,9 @@ static PyObject *Message_repr(MessageObject *m)
 
 static PyMethodDef Message_methods[] = {
     {"reply", (PyCFunction)(void (*)(void))Message_reply, METH_VARARGS | METH_KEYWORDS,
-     "reply(data=b'', status=None)\nUnblock the sender with `data`. MsgSend() returns `status`\n(default: len(data))."},
+     "reply(data=b'', status=None) -> bool\nUnblock the sender with `data`. MsgSend() returns `status`\n(default: len(data)). Returns False if the sender is already gone."},
     {"error", (PyCFunction)Message_error, METH_O,
-     "error(errno)\nUnblock the sender with an error; its MsgSend() fails with that errno."},
+     "error(errno) -> bool\nUnblock the sender with an error; its MsgSend() fails with that errno."},
     {NULL}
 };
 static PyMemberDef Message_members[] = {
@@ -169,19 +208,13 @@ static PyTypeObject MessageType = {
 /* ------------------------------------------------------------------ */
 /* Channel                                                             */
 /* ------------------------------------------------------------------ */
-typedef struct {
-    PyObject_HEAD
-    int chid;
-    name_attach_t *att;
-    PyObject *name;
-} ChannelObject;
-
 static int Channel_init(ChannelObject *c, PyObject *args, PyObject *kw)
 {
     static char *kwl[] = {"name", NULL};
     const char *name = NULL;
     if (!PyArg_ParseTupleAndKeywords(args, kw, "|z", kwl, &name))
         return -1;
+    if (c->att || c->chid > 0) { PyErr_SetString(PyExc_RuntimeError, "Channel already initialised"); return -1; }
     c->chid = -1;
     if (name) {
         Py_BEGIN_ALLOW_THREADS
@@ -191,7 +224,7 @@ static int Channel_init(ChannelObject *c, PyObject *args, PyObject *kw)
         c->chid = c->att->chid;
         c->name = PyUnicode_FromString(name);
     } else {
-        c->chid = ChannelCreate(0);
+        c->chid = ChannelCreate(_NTO_CHF_DISCONNECT | _NTO_CHF_UNBLOCK);
         if (c->chid == -1) { PyErr_SetFromErrno(PyExc_OSError); return -1; }
         c->name = Py_None; Py_INCREF(Py_None);
     }
@@ -237,6 +270,7 @@ static PyObject *Channel_receive(ChannelObject *c, PyObject *args, PyObject *kw)
 
         if (rcvid == -1) {
             if (err == ETIMEDOUT) { PyMem_RawFree(buf); Py_RETURN_NONE; }
+            if (c->chid == -1) { PyMem_RawFree(buf); Py_RETURN_NONE; }   /* closed by another thread */
             if (err == EINTR) {
                 if (PyErr_CheckSignals() < 0) { PyMem_RawFree(buf); return NULL; }
                 continue;
@@ -248,7 +282,27 @@ static PyObject *Channel_receive(ChannelObject *c, PyObject *args, PyObject *kw)
 
         if (rcvid == 0) {                       /* pulse */
             struct _pulse *p = (struct _pulse *)buf;
-            if (p->code == _PULSE_CODE_DISCONNECT) { ConnectDetach(p->scoid); continue; }
+            if (p->code == _PULSE_CODE_UNBLOCK) {
+                /* A REPLY-blocked sender hit its timeout or got a signal:
+                 * release it with EINTR and settle its Message. */
+                for (MessageObject *o = c->outstanding; o; o = o->next)
+                    if (o->rcvid == p->value.sival_int) {
+                        MsgError(o->rcvid, EINTR);
+                        o->gone = 1;
+                        msg_settle(o);
+                        break;
+                    }
+                continue;
+            }
+            if (p->code == _PULSE_CODE_DISCONNECT) {
+                /* Its rcvids may be reused: settle that client's messages first. */
+                for (MessageObject *o = c->outstanding, *nx; o; o = nx) {
+                    nx = o->next;
+                    if (o->scoid == p->scoid) { o->gone = 1; msg_settle(o); }
+                }
+                ConnectDetach(p->scoid);
+                continue;
+            }
             if (p->code < 0) continue;          /* other kernel pulses: not for the user */
             PulseObject *po = PyObject_New(PulseObject, &PulseType);
             if (po) { po->code = p->code; po->value = p->value.sival_int; po->scoid = p->scoid; }
@@ -256,8 +310,9 @@ static PyObject *Channel_receive(ChannelObject *c, PyObject *args, PyObject *kw)
             return (PyObject *)po;
         }
 
-        /* name_open() sends an _IO_CONNECT first; accept it transparently. */
-        if (info.msglen >= 2) {
+        /* name_open() sends an _IO_CONNECT first; accept it transparently.
+         * Only on named channels, so user payloads are never misread. */
+        if (c->att && info.msglen >= (ssize_t)sizeof(struct _io_connect)) {
             uint16_t t; memcpy(&t, buf, 2);
             if (t == _IO_CONNECT) { MsgReply(rcvid, EOK, NULL, 0); continue; }
             if (t > _IO_CONNECT && t <= _IO_MAX) { MsgError(rcvid, ENOSYS); continue; }
@@ -274,7 +329,11 @@ static PyObject *Channel_receive(ChannelObject *c, PyObject *args, PyObject *kw)
         PyMem_RawFree(buf);
         MessageObject *m = PyObject_New(MessageObject, &MessageType);
         if (!m) { MsgError(rcvid, ENOMEM); Py_DECREF(data); return NULL; }
-        m->rcvid = rcvid; m->pid = info.pid; m->replied = 0; m->data = data;
+        m->rcvid = rcvid; m->pid = info.pid; m->scoid = info.scoid; m->replied = 0; m->gone = 0; m->data = data;
+        m->ch = c; Py_INCREF((PyObject *)c);
+        m->prev = NULL; m->next = c->outstanding;
+        if (c->outstanding) c->outstanding->prev = m;
+        c->outstanding = m;
         return (PyObject *)m;
     }
 }
@@ -290,13 +349,15 @@ static PyObject *Channel_next(ChannelObject *c)
     if (!e) return NULL;
     PyObject *r = Channel_receive(c, e, NULL);
     Py_DECREF(e);
+    if (r == Py_None && c->chid == -1) { Py_DECREF(r); return NULL; }   /* closed -> StopIteration */
     return r;
 }
 
 static PyMethodDef Channel_methods[] = {
     {"receive", (PyCFunction)(void (*)(void))Channel_receive, METH_VARARGS | METH_KEYWORDS,
      "receive(timeout=None, bufsize=4096) -> Message | Pulse | None\n"
-     "Block (GIL released) until a message or pulse arrives. Returns None on timeout."},
+     "Block (GIL released) until a message or pulse arrives. Returns None on timeout\n"
+     "or if another thread closes the channel (a `for m in ch` loop then just ends)."},
     {"close", (PyCFunction)Channel_close, METH_NOARGS, "Destroy the channel (or detach the name)."},
     {"__enter__", Channel_enter, METH_NOARGS, NULL},
     {"__exit__", (PyCFunction)Channel_exit, METH_VARARGS, NULL},
@@ -334,12 +395,14 @@ static void Connection_dealloc(ConnectionObject *c) { conn_close(c); Py_TYPE(c)-
 
 static PyObject *Connection_send(ConnectionObject *c, PyObject *args, PyObject *kw)
 {
-    static char *kwl[] = {"data", "reply_size", "timeout", NULL};
+    static char *kwl[] = {"data", "reply_size", "timeout", "raw", NULL};
     Py_buffer b;
     Py_ssize_t rsz = 4096;
     PyObject *to = Py_None;
-    if (!PyArg_ParseTupleAndKeywords(args, kw, "y*|nO", kwl, &b, &rsz, &to))
+    int raw = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "y*|nOp", kwl, &b, &rsz, &to, &raw))
         return NULL;
+    if (rsz < 0) { PyBuffer_Release(&b); PyErr_SetString(PyExc_ValueError, "reply_size must be >= 0"); return NULL; }
     if (c->coid == -1) { PyBuffer_Release(&b); PyErr_SetString(PyExc_ValueError, "connection is closed"); return NULL; }
     int ok; long long ns = timeout_to_ns(to, &ok);
     if (!ok) { PyBuffer_Release(&b); return NULL; }
@@ -355,11 +418,18 @@ static PyObject *Connection_send(ConnectionObject *c, PyObject *args, PyObject *
     if (st == -1) {
         Py_DECREF(out);
         if (err == EINTR && PyErr_CheckSignals() < 0) return NULL;
+        /* With a timeout armed, a server that honours the unblock pulse
+         * answers EINTR: report that as the timeout it is. */
+        if (err == EINTR && ns >= 0) err = ETIMEDOUT;
         errno = err;
         return PyErr_SetFromErrno(err == ETIMEDOUT ? PyExc_TimeoutError : PyExc_OSError);
     }
-    Py_ssize_t n = st < rsz ? st : rsz;
-    if (n < rsz) _PyBytes_Resize(&out, n);
+    if (raw) {                                /* C servers usually reply EOK + data */
+        PyObject *t = Py_BuildValue("(lN)", st, out);
+        return t;
+    }
+    Py_ssize_t n = st < 0 ? 0 : (st < rsz ? st : rsz);
+    if (n < rsz && _PyBytes_Resize(&out, n) < 0) return NULL;
     return out;
 }
 
@@ -383,9 +453,10 @@ static PyObject *Connection_exit(ConnectionObject *c, PyObject *a) { conn_close(
 
 static PyMethodDef Connection_methods[] = {
     {"send", (PyCFunction)(void (*)(void))Connection_send, METH_VARARGS | METH_KEYWORDS,
-     "send(data, reply_size=4096, timeout=None) -> bytes\n"
+     "send(data, reply_size=4096, timeout=None, raw=False) -> bytes | (status, bytes)\n"
      "MsgSend(): block (GIL released) until the server replies. Returns the reply,\n"
-     "truncated to the server's status value (qnxpy servers reply with status=len)."},
+     "truncated to the server's status value (qnxpy servers reply with status=len).\n"
+     "raw=True returns (status, full reply buffer) - use it for C servers that reply EOK."},
     {"pulse", (PyCFunction)(void (*)(void))Connection_pulse, METH_VARARGS | METH_KEYWORDS,
      "pulse(code, value=0, priority=-1)\nSend a non-blocking pulse (code 0..127)."},
     {"close", (PyCFunction)Connection_close, METH_NOARGS, "Close the connection."},
@@ -460,13 +531,16 @@ static int ResMgr_init(ResMgrObject *r, PyObject *args, PyObject *kw)
     int mode = 0666, events = 0;
     if (!PyArg_ParseTupleAndKeywords(args, kw, "s|ip", kwl, &path, &mode, &events))
         return -1;
+    if (r->rm) { PyErr_SetString(PyExc_RuntimeError, "ResMgr already initialised"); return -1; }
     if (path[0] != '/') { PyErr_SetString(PyExc_ValueError, "path must be absolute, e.g. '/dev/sensor'"); return -1; }
     Py_BEGIN_ALLOW_THREADS
     r->rm = qp_resmgr_create(path, (mode_t)mode, events);
     Py_END_ALLOW_THREADS
     if (!r->rm) {
+        int e = errno;
+        errno = e;
         PyErr_SetFromErrnoWithFilename(PyExc_OSError, path);
-        if (errno == EPERM)
+        if (e == EPERM)
             PyErr_SetString(PyExc_PermissionError,
                             "resmgr_attach failed: needs the PROCMGR_AID_PATHSPACE ability (run as root)");
         return -1;
@@ -515,12 +589,18 @@ static PyObject *ResMgr_wait(ResMgrObject *r, PyObject *args, PyObject *kw)
     return (PyObject *)q;
 }
 
-static void resmgr_close(ResMgrObject *r)
+static int resmgr_close(ResMgrObject *r)
 {
-    if (r->rm && !r->busy) { qp_resmgr_destroy(r->rm); r->rm = NULL; }
+    if (r->rm && r->busy) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        "ResMgr.close(): another thread is inside wait(); stop that loop first");
+        return -1;
+    }
+    if (r->rm) { qp_resmgr_destroy(r->rm); r->rm = NULL; }
+    return 0;
 }
-static PyObject *ResMgr_close(ResMgrObject *r, PyObject *u) { resmgr_close(r); Py_RETURN_NONE; }
-static PyObject *ResMgr_exit(ResMgrObject *r, PyObject *a) { resmgr_close(r); Py_RETURN_FALSE; }
+static PyObject *ResMgr_close(ResMgrObject *r, PyObject *u) { if (resmgr_close(r)) return NULL; Py_RETURN_NONE; }
+static PyObject *ResMgr_exit(ResMgrObject *r, PyObject *a) { if (resmgr_close(r)) return NULL; Py_RETURN_FALSE; }
 static PyObject *ResMgr_next(ResMgrObject *r)
 {
     if (!r->rm) return NULL;
@@ -598,6 +678,12 @@ static PyObject *req_done(RequestObject *q, int rc)
             PyErr_SetString(PyExc_RuntimeError, "request expired: answer it before waiting for the next one");
             return NULL;
         }
+        if (errno == ERANGE) {
+            q->req.pending = 1;                 /* still answerable */
+            PyErr_SetString(PyExc_ValueError, "a write must accept at least 1 byte (use error() to refuse it)");
+            return NULL;
+        }
+        if (errno == ESRCH) Py_RETURN_FALSE;    /* client already gone */
         return PyErr_SetFromErrno(PyExc_OSError);
     }
     Py_RETURN_NONE;
@@ -668,7 +754,12 @@ static PyObject *Request_get_kind(RequestObject *q, void *c) { return PyUnicode_
 static PyObject *Request_get_pid(RequestObject *q, void *c) { return PyLong_FromLong(q->req.pid); }
 static PyObject *Request_get_nbytes(RequestObject *q, void *c) { return PyLong_FromSize_t(q->req.nbytes); }
 static PyObject *Request_get_offset(RequestObject *q, void *c) { return PyLong_FromLongLong(q->req.offset); }
-static PyObject *Request_get_pending(RequestObject *q, void *c) { return PyBool_FromLong(q->req.pending); }
+static PyObject *Request_get_pending(RequestObject *q, void *c)
+{
+    /* Expired requests (a newer one was taken) are no longer pending. */
+    int live = q->req.pending && q->owner && q->owner->rm && !q->owner->busy;
+    return PyBool_FromLong(live);
+}
 static PyObject *Request_get_text(RequestObject *q, void *c)
 { return PyUnicode_DecodeUTF8(PyBytes_AS_STRING(q->data), PyBytes_GET_SIZE(q->data), "replace"); }
 static PyObject *Request_repr(RequestObject *q)

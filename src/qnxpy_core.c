@@ -91,7 +91,7 @@ static int h_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb)
     qp_resmgr_t *rm = rm_of(ocb);
     size_t n = _IO_WRITE_GET_NBYTES(msg);
     if (n > QP_MAX_WRITE)
-        return EFBIG;
+        n = QP_MAX_WRITE;            /* deliver a short write instead of failing */
     if (n > rm->wcap) {
         char *nb = realloc(rm->wbuf, n);
         if (!nb)
@@ -99,8 +99,12 @@ static int h_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb)
         rm->wbuf = nb;
         rm->wcap = n;
     }
-    if (n && resmgr_msgget(ctp, rm->wbuf, n, sizeof(msg->i)) < 0)
-        return errno;
+    if (n) {
+        ssize_t got = resmgr_msgget(ctp, rm->wbuf, n, sizeof(msg->i));
+        if (got < 0)
+            return errno;
+        n = (size_t)got;
+    }
     post(rm, QP_REQ_WRITE, ctp, ocb, 1);
     rm->cur.data = rm->wbuf;
     rm->cur.len  = n;
@@ -115,6 +119,20 @@ void qp_arm_timeout(long long ns, int which)
     uint64_t t = ns > 0 ? (uint64_t)ns : 1;
     SIGEV_UNBLOCK_INIT(&ev);
     TimerTimeout(CLOCK_MONOTONIC, which, &ev, &t, NULL);
+}
+
+/* A REPLY-blocked client got a signal or its timeout fired. The kernel
+ * tells us with an unblock pulse; since we deferred the reply, answer it now
+ * with EINTR so the client's read()/write() returns instead of hanging. */
+static int h_unblock(resmgr_context_t *ctp, io_pulse_t *msg, RESMGR_OCB_T *ocb)
+{
+    qp_resmgr_t *rm = rm_of(ocb);
+    if (rm->cur.pending && rm->cur.rcvid == msg->value.sival_int) {
+        rm->cur.pending = 0;
+        MsgError(rm->cur.rcvid, EINTR);
+        return _RESMGR_NOREPLY;
+    }
+    return iofunc_unblock_default(ctp, msg, ocb);
 }
 
 qp_resmgr_t *qp_resmgr_create(const char *path, mode_t mode, int want_open_close)
@@ -134,6 +152,7 @@ qp_resmgr_t *qp_resmgr_create(const char *path, mode_t mode, int want_open_close
     rm->iof.read     = h_read;
     rm->iof.write    = h_write;
     rm->iof.close_ocb = h_close;
+    rm->iof.unblock  = h_unblock;
     iofunc_attr_init(&rm->attr, S_IFCHR | (mode & 07777), NULL, NULL);
 
     resmgr_attr_t ra;
@@ -225,6 +244,7 @@ int qp_req_reply_written(qp_resmgr_t *rm, qp_request_t *req, size_t n)
     if (stale(rm, req) || req->kind != QP_REQ_WRITE) { errno = EINVAL; return -1; }
     if (n > rm->cur.len)
         n = rm->cur.len;
+    if (n == 0 && rm->cur.len > 0) { errno = ERANGE; return -1; }  /* a 0 ack makes writers spin */
     iofunc_ocb_t *ocb = rm->cur.ocb;
     rm->cur.pending = 0;
     ocb->offset += n;

@@ -1,4 +1,4 @@
-From 04431ec569450bd9866c28b3268e869ee806e246 Mon Sep 17 00:00:00 2001
+From 0f77a6eb353f23dddc4cc3deabab9ac22c270b56 Mon Sep 17 00:00:00 2001
 From: benji282007 <benjaminchacko28@gmail.com>
 Date: Tue, 15 Dec 2026 07:43:39 +0400
 Subject: [PATCH 1/2] unix: Add QNX Neutrino support.
@@ -7,11 +7,13 @@ Recognise __QNX__ for sys.platform ("qnx"), don't assume dirent.d_type
 exists on QNX, and add a "qnx" variant that disables the POSIX poll
 fast-path (QNX's POLL* values differ) and features that need libraries
 not shipped on QNX targets (ffi, ssl, btree, fat/lfs).
+
+Signed-off-by: benji282007 <benjaminchacko28@gmail.com>
 ---
  ports/unix/mpconfigport.h                  |  6 ++++--
- ports/unix/variants/qnx/mpconfigvariant.h  | 11 +++++++++++
+ ports/unix/variants/qnx/mpconfigvariant.h  | 22 ++++++++++++++++++++++
  ports/unix/variants/qnx/mpconfigvariant.mk | 19 +++++++++++++++++++
- 3 files changed, 34 insertions(+), 2 deletions(-)
+ 3 files changed, 45 insertions(+), 2 deletions(-)
  create mode 100644 ports/unix/variants/qnx/mpconfigvariant.h
  create mode 100644 ports/unix/variants/qnx/mpconfigvariant.mk
 
@@ -41,11 +43,15 @@ index 9b66d86..0aa8b24 100644
  // This macro is not provided by glibc but we need it so ports that don't have
 diff --git a/ports/unix/variants/qnx/mpconfigvariant.h b/ports/unix/variants/qnx/mpconfigvariant.h
 new file mode 100644
-index 0000000..5cd6c04
+index 0000000..be3fd92
 --- /dev/null
 +++ b/ports/unix/variants/qnx/mpconfigvariant.h
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,22 @@
 +/*
++ * This file is part of the MicroPython project, http://micropython.org/
++ *
++ * The MIT License (MIT)
++ *
 + * MicroPython unix port, QNX Neutrino (SDP 8.0) variant.
 + * Standard feature set; QNX's poll() bit values differ from Linux, so the
 + * POSIX poll fast-path in extmod/modselect.c is disabled.
@@ -56,6 +62,13 @@ index 0000000..5cd6c04
 +
 +#undef MICROPY_PY_SELECT_POSIX_OPTIMISATIONS
 +#define MICROPY_PY_SELECT_POSIX_OPTIMISATIONS (0)
++
++// Deliver Ctrl-C through the VM's pending-exception mechanism instead of
++// longjmp'ing out of the signal handler: blocking QNX kernel calls
++// (MsgReceive, MsgSend, ...) return EINTR and the exception is raised there,
++// so no kernel-call bookkeeping (e.g. a received rcvid) is ever lost.
++#undef MICROPY_ASYNC_KBD_INTR
++#define MICROPY_ASYNC_KBD_INTR (0)
 diff --git a/ports/unix/variants/qnx/mpconfigvariant.mk b/ports/unix/variants/qnx/mpconfigvariant.mk
 new file mode 100644
 index 0000000..899f095
