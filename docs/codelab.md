@@ -28,16 +28,32 @@ unmodified C program will be tested against it, which is hardware-in-the-loop te
 | | |
 |---|---|
 | QNX SDP 8.0 | [Free non-commercial licence](https://www.qnx.com/products/everywhere/) from myQNX, installed with the QNX Software Center to `~/qnx800` |
-| A Linux x86_64 shell | Native Linux, or a Docker container. On Apple Silicon: `docker run --platform linux/amd64 …` with Rosetta enabled, and **volume-mount your work folder** so the Mac and the container share files |
+| A Linux x86_64 shell | Ubuntu 22.04 or similar, native or in Docker (see the Apple Silicon note in step 0), with `sudo apt install build-essential git python3` for the MicroPython build |
 | QEMU | `sudo apt install qemu-system-x86` or `brew install qemu`, on the machine that runs the VM |
 | An SSH key | `ssh-keygen -t ed25519` if `~/.ssh/id_ed25519.pub` doesn't exist |
 | About 2 GB of disk | |
 
 ---
 
-## 0. Set up a target (one-time, ~30 min)
+## 0. Set up a target (one-time, 30–60 min)
 
 You'll use two terminals: **HOST** (your Linux shell, or the Mac) and **QNX** (logged in to the VM).
+
+> **On Apple Silicon (or Windows):** the QNX Software Center and the SDP's tools need Linux
+> x86_64, so run the build steps below in an amd64 container that shares your folders, your
+> licence (`~/.qnx`) and your SSH key with the Mac:
+>
+> ```bash
+> docker run -it --platform linux/amd64 --name qnx-build \
+>   -v ~/qnx800:/root/qnx800 -v ~/.qnx:/root/.qnx -v ~/.ssh:/root/.ssh:ro \
+>   -v ~/qnxpy:/root/qnxpy -v ~/vm:/root/vm ubuntu:22.04
+> apt update && apt install -y build-essential git python3 openssh-client
+> ```
+>
+> Install the SDP with the Software Center's Linux command-line installer inside the container
+> (into `/root/qnx800`), or on any Linux machine and copy `~/qnx800` over. Booting QEMU and
+> `ssh`/`scp` then run on the Mac (`brew install qemu`), where `~/qnxpy` and `~/vm` are the
+> same folders.
 
 **HOST:** build qnxpy and a QEMU image that includes Python. On Apple Silicon, run these in
 the x86_64 container:
@@ -95,7 +111,7 @@ import qnxpy
 for req in qnxpy.ResMgr("/dev/hello"):
     req.reply("hello from Python\n")
 EOF
-# python3 hello.py &
+# python3 hello.py & sleep 1      # under emulation, give it a moment to register
 # cat /dev/hello
 hello from Python
 # ls -l /dev/hello
@@ -116,7 +132,7 @@ is involved.
    yet**. It handed you a `Request` and left the client blocked.
 4. `req.reply(...)` sent the bytes back with `MsgReply()`, and `cat` woke up.
 
-**Why does `cat` print the text only once?** `req.reply(content)` treats `content` as the *whole
+****Why does `cat` print the text only once?**** `req.reply(content)` treats `content` as the *whole
 file*. qnxpy slices it at the client's file offset, so the second `read()` gets 0 bytes,
 which is end-of-file. To send endless data instead, use `req.reply_stream(chunk)`.
 
@@ -128,7 +144,8 @@ Make a deliberately slow server:
 # cat > slow.py <<'EOF'
 import qnxpy, time
 for req in qnxpy.ResMgr("/dev/slow"):
-    time.sleep(3)
+    if req.offset == 0:        # only the first read is slow, not cat's EOF read
+        time.sleep(3)
     req.reply("done\n")
 EOF
 # python3 slow.py & SLOW=$!
@@ -245,6 +262,8 @@ reply (25 bytes): python got: HELLO FROM C         <- client (24 chars + the NUL
 pulse sent                                          <- client: it doesn't wait for a reply
 pulse code=7 value=42                               <- server
 # ./qnxmsg -p qnxpy-demo 1 0                        # code 1 stops this server
+pulse sent
+pulse code=1 value=0
 ```
 
 A **pulse** is QNX's non-blocking notification: a code (0–127 for applications) plus a
@@ -287,10 +306,13 @@ next `open()`.
 qnxpy adds its own guarantees for answers you *forget* to give:
 - If your loop takes the next request without answering the previous one, the previous client gets `EIO`.
 - If a received `Message` is garbage-collected unanswered, its sender gets `EIO`.
-- If a client times out or is interrupted while a `Channel` server holds its message,
-  the client is released with EINTR. Your later `reply()` simply returns `False`.
+- If a client times out or is interrupted while a CPython `Channel` server holds its message
+  and has gone back to `receive()`, the client is released with EINTR. Your later `reply()`
+  simply returns `False`.
 
-A handler that never returns (an infinite loop, say) still blocks its client. Keep handlers short.
+The kernel tells a server about a timed-out client with an *unblock pulse*, and a server only sees
+it while it's receiving. So a handler that is still running (or never returns) keeps its client
+blocked until it answers. Keep handlers short.
 
 ✅ **Checkpoint:** killing the server removed the device and released the blocked client.
 
@@ -318,47 +340,61 @@ For a small board, or a device that must appear early at boot, that matters.
 
 ## 6. Hardware-in-the-loop testing without hardware (5 min)
 
-This is the reason qnxpy exists. `thermostat.c` is a "production" C program:
+This is the reason qnxpy exists. `thermostat.c` is a "production" C program. It reads a
+sensor and switches a heater relay with `devctl()`, the way QNX drivers are controlled:
 
 ```c
-int fd = open(dev, O_RDONLY);           // /dev/sensor in production
+int fd = open(dev, O_RDONLY);                       // the sensor
 read(fd, buf, sizeof buf - 1);
-printf("%.1f %s\n", t, t < 19.0 ? "HEAT_ON" : t > 21.0 ? "HEAT_OFF" : "HOLD");
+...
+int on = 1;
+devctl(hfd, DCMD_HEATER_SET, &on, sizeof on, NULL); // the heater: __DIOT(_DCMD_MISC, 0x42, int)
 ```
 
-`test_thermostat.py` mocks the device at `/dev/mock-sensor`, so it doesn't collide with a real
-sensor. It then drives every case, including a dead sensor:
+`qnxmock.py` turns "mock a device" into a few lines. `MockDevice` serves a path from a
+background thread, records what the program wrote or sent, and can inject failures.
+`test_thermostat.py` mocks **both** devices:
 
 ```python
-class MockSensor:
-    def __init__(self, path):
-        self.reading = "20.0"
-        self.rm = qnxpy.ResMgr(path)
-        threading.Thread(target=self._serve, daemon=True).start()
+from qnxmock import MockDevice
 
-    def _serve(self):
-        for req in self.rm:
-            if self.reading is None:
-                req.error(errno.EIO)            # simulate a dead sensor
-            else:
-                req.reply(self.reading + "\n")
+DCMD_HEATER_SET = 0x80000000 | (4 << 16) | (0x05 << 8) | 0x42   # same as the C macro
 
-def test_cold_turns_heat_on(self):
-    self.sensor.reading = "15.2"
-    self.assertEqual(self.run_thermostat().stdout.strip(), "15.2 HEAT_ON")
+class ThermostatTest(unittest.TestCase):
+    def setUp(self):
+        self.sensor = MockDevice("/dev/mock-sensor", read="20.0\n")
+        self.heater = MockDevice("/dev/mock-heater")
+        self.heater.devctl[DCMD_HEATER_SET] = None         # accept the command
+        ...
+
+    def test_cold_turns_heat_on(self):
+        self.sensor.read = "15.2\n"
+        self.assertEqual(self.run_thermostat().stdout.strip(), "15.2 HEAT_ON")
+        self.assertEqual(self.heater_commands(), [1])       # the relay was switched on
+
+    def test_sensor_failure_is_reported(self):
+        self.sensor.fail = errno.EIO                          # simulate a dead sensor
+        ...
 ```
 
 ```console
 # python3 -m unittest -v test_thermostat
 test_cold_turns_heat_on (test_thermostat.ThermostatTest.test_cold_turns_heat_on) ... ok
 test_comfortable_holds (test_thermostat.ThermostatTest.test_comfortable_holds) ... ok
+test_heater_failure_is_reported (test_thermostat.ThermostatTest.test_heater_failure_is_reported) ... ok
 test_hot_turns_heat_off (test_thermostat.ThermostatTest.test_hot_turns_heat_off) ... ok
 test_sensor_failure_is_reported (test_thermostat.ThermostatTest.test_sensor_failure_is_reported) ... ok
 ```
 
-The C binary was not modified, recompiled or linked against anything. It just opened a path.
+The C binary was not modified, recompiled or linked against anything. It just opened two paths.
 
-✅ **Checkpoint:** a C program was tested against a Python device, including a failure case.
+> **devctl in your own servers:** `ResMgr(path, devctl=True)` delivers `devctl()` calls as
+> requests with `req.kind == "devctl"`, `req.dcmd` and `req.data`. Answer with
+> `req.reply(data, ret=0)` or `req.error(errno)`. Without `devctl=True`, QNX's default
+> handling applies; Python's own `open()` sends a terminal `devctl` to check `isatty()`, so
+> handlers that opt in should refuse unknown commands with `ENOTTY`, as `MockDevice` does.
+
+✅ **Checkpoint:** a C program was tested against two Python devices, including failure cases.
 
 ## 🎉 Congratulations
 
@@ -379,6 +415,8 @@ ideas that make QNX tick:
 | `ModuleNotFoundError: No module named 'qnxpy'` | `export PYTHONPATH=/tmp/qnxpy` |
 | `name_open: No such file or directory` | The named server isn't running (check `jobs`). |
 | `ssh: connection refused` | The VM is still booting, or `--ssh-ident` pointed at the wrong key. |
+| `REMOTE HOST IDENTIFICATION HAS CHANGED` | You rebuilt the image: `ssh-keygen -R "[localhost]:2222"` |
+| `cat: /dev/x: No such file or directory` right after `python3 x.py &` | The server hasn't registered yet; `sleep 1` first. |
 | Files gone after restarting QEMU | `-snapshot` discards writes; run the `scp` again. |
 | A device is still there after Ctrl-C | Another background server owns it: `slay -f python3`. |
 | `cat` hangs | Your handler hasn't answered; look at the handler, or `pidin -p <cat pid>`. |
@@ -386,10 +424,12 @@ ideas that make QNX tick:
 ### Exercises
 
 1. Make `/dev/sensor` return JSON, and have the C thermostat parse a field.
-2. Use `reply_stream()` for an endless `/dev/random-walk` that `head -c 100` can read.
+2. Give the mock heater a `DCMD_HEATER_GET` (`__DIOF`) that returns the relay state, and test it
+   with `qnxpy.devctl(fd, dcmd, size=4)`.
+3. Use `reply_stream()` for an endless `/dev/random-walk` that `head -c 100` can read.
    *Hint:* `req.reply_stream(("%.2f\n" % v).encode())` on every read, ignoring `req.offset`.
-3. Use `events=True` to log which pids open your device.
-4. Run two servers: a Python `Channel` that a C program pulses once a second, and the
+4. Use `events=True` to log which pids open your device.
+5. Run two servers: a Python `Channel` that a C program pulses once a second, and the
    sensor that serves the last value received.
 
 ### Where to go next

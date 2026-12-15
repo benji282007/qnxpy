@@ -1,0 +1,8 @@
+# Same-process MicroPython client/server, server forces gc.collect() while the client
+# thread is REPLY-blocked on it (script: tests/test_micropython.py test_gc_while_client_thread_is_blocked).
+# mp-nopark = patches 0001+0002 only; micropython = with 0003 (GC parking). 20 runs each, 3 s limit.
+     pid tid name               STATE          Blocked                     
+94289941   1 mp-nopark          REPLY          94289941                    
+94289941   2 mp-nopark          SEM            509a597934                  
+./mp-nopark: hung 20/20
+./micropython: hung 0/20

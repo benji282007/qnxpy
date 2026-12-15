@@ -1,0 +1,86 @@
+"""qnxmock - mock a QNX device in a few lines, for hardware-in-the-loop tests.
+
+    from qnxmock import MockDevice
+
+    with MockDevice("/dev/mock-sensor", read="20.0\\n") as sensor:
+        sensor.read = "15.2\\n"           # what read() returns (str, bytes or callable(req))
+        sensor.fail = errno.EIO           # every request fails with this errno (None: off)
+        sensor.devctl[DCMD] = handler     # handler(data: bytes) -> bytes | (ret, bytes) | None
+        ...run the C program under test...
+        sensor.writes                     # list of bytes the program wrote
+        sensor.devctls                    # list of (dcmd, bytes) the program sent
+
+The device lives in a background thread; it is removed again when the
+`with` block ends (or the process dies). CPython only.
+"""
+import threading
+
+import qnxpy
+
+__all__ = ["MockDevice"]
+
+
+class MockDevice:
+    def __init__(self, path, read="", mode=0o666):
+        self.path = path
+        self.read = read
+        self.fail = None
+        self.devctl = {}
+        self.writes = []
+        self.devctls = []
+        self._rm = qnxpy.ResMgr(path, mode, devctl=True)
+        self._stop = False
+        self._error = None
+        self._t = threading.Thread(target=self._serve, name="MockDevice " + path, daemon=True)
+        self._t.start()
+
+    # -- serving ---------------------------------------------------------
+    def _serve(self):
+        try:
+            while not self._stop:
+                req = self._rm.wait(0.1)
+                if req is not None:
+                    self._handle(req)
+        except BaseException as e:          # surfaced by close()
+            self._error = e
+
+    def _handle(self, req):
+        if self.fail is not None:
+            req.error(self.fail)
+        elif req.kind == "read":
+            content = self.read(req) if callable(self.read) else self.read
+            req.reply(content)
+        elif req.kind == "write":
+            self.writes.append(req.data)
+            req.reply()
+        elif req.kind == "devctl":
+            self.devctls.append((req.dcmd, req.data))
+            h = self.devctl.get(req.dcmd)
+            if h is None:
+                req.error(25)               # ENOTTY: "Inappropriate I/O control operation"
+                return
+            out = h(req.data) if callable(h) else h
+            if out is None:
+                req.reply()
+            elif isinstance(out, tuple):
+                req.reply(out[1], ret=out[0])
+            else:
+                req.reply(out)
+
+    # -- lifecycle -------------------------------------------------------
+    def close(self):
+        if self._t is None:
+            return
+        self._stop = True
+        self._t.join()
+        self._t = None
+        self._rm.close()
+        if self._error is not None:
+            raise self._error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False

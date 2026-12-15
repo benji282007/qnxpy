@@ -1,6 +1,8 @@
 # The QNX patches must not change MicroPython on Linux: apply them to the pinned
 # upstream commit, then build and run the unix port's thread and basics tests.
 name: micropython-patches-on-linux
+permissions:
+  contents: read
 on: [push, pull_request]
 jobs:
   linux-regression:

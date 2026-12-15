@@ -20,31 +20,33 @@ include $(MKFILES_ROOT)/qtargets.mk
 #### Toolchain for the current CPU directory
 ifneq (,$(findstring aarch64,$(CPUDIR)))
 QNX_ARCH = aarch64le
-TOOL = ntoaarch64
 endif
 ifneq (,$(findstring x86_64,$(CPUDIR)))
 QNX_ARCH = x86_64
-TOOL = ntox86_64
 endif
 
 ifneq (,$(MICROPY_USER_C_MODULES))
 USER_C_MODULES_ARG = USER_C_MODULES=$(MICROPY_USER_C_MODULES)
 endif
 
+# The qnx variant selects the nto*-gcc cross compiler from QNX_ARCH itself.
 MP_ARGS = -C $(QNX_PROJECT_ROOT)/ports/unix VARIANT=qnx QNX_ARCH=$(QNX_ARCH) \
           BUILD=$(CURDIR)/build \
-          CC=$(TOOL)-gcc LD=$(TOOL)-gcc STRIP=$(TOOL)-strip SIZE=$(TOOL)-size \
           $(USER_C_MODULES_ARG)
 
 ##################################################
 #### Make Targets
-# Apply the QNX patches once (skipped if already applied).
+# Apply the QNX patches once (skipped if already applied). The lock keeps
+# parallel per-CPU builds from patching the shared tree at the same time.
+PATCH_LOCK = $(QNX_PROJECT_ROOT)/.qnx-patch.lock
 patch:
-	@for p in $(PROJECT_ROOT)/patches/*.patch; do \
+	@while ! mkdir $(PATCH_LOCK) 2>/dev/null; do sleep 1; done; \
+	rc=0; for p in $(PROJECT_ROOT)/patches/*.patch; do \
 	  if git -C $(QNX_PROJECT_ROOT) apply --reverse --check $$p 2>/dev/null; then \
 	    echo "already applied: $$(basename $$p)"; \
-	  else git -C $(QNX_PROJECT_ROOT) apply $$p && echo "applied: $$(basename $$p)"; fi; \
-	done
+	  elif git -C $(QNX_PROJECT_ROOT) apply $$p; then echo "applied: $$(basename $$p)"; \
+	  else rc=1; break; fi; \
+	done; rmdir $(PATCH_LOCK); exit $$rc
 
 micropython_all: patch
 	@echo "Building MicroPython for QNX $(QNX_ARCH)"

@@ -17,6 +17,8 @@
 #include <sys/dispatch.h>
 #include <sys/iomsg.h>
 #include <sys/neutrino.h>
+#include <devctl.h>
+#include <sys/syspage.h>
 
 #include "py/runtime.h"
 #include "py/objstr.h"
@@ -24,6 +26,17 @@
 #include "py/stream.h"
 
 #include "qnxpy_core.h"
+
+/* Around blocking kernel calls: release the VM, and (unix port without a GIL)
+ * let other threads' garbage collections scan this thread without
+ * interrupting the kernel call with a signal. */
+#if MICROPY_PY_THREAD && !MICROPY_PY_THREAD_GIL && defined(MP_THREAD_UNIX_HAVE_BLOCKING)
+#define BLOCK_ENTER() do { MP_THREAD_GIL_EXIT(); mp_thread_unix_blocking_enter(); } while (0)
+#define BLOCK_EXIT()  do { mp_thread_unix_blocking_exit(); MP_THREAD_GIL_ENTER(); } while (0)
+#else
+#define BLOCK_ENTER() MP_THREAD_GIL_EXIT()
+#define BLOCK_EXIT()  MP_THREAD_GIL_ENTER()
+#endif
 
 static long long to_ns(mp_obj_t t)
 {
@@ -173,14 +186,35 @@ static mp_obj_t chan_make_new(const mp_obj_type_t *type, size_t n_args, size_t n
     return MP_OBJ_FROM_PTR(c);
 }
 
+static void chan_destroy(qnx_chan_obj_t *c)
+{
+    c->last = NULL;
+    if (c->att) { name_detach(c->att, 0); c->att = NULL; c->chid = -1; }
+    else if (c->chid != -1) { ChannelDestroy(c->chid); c->chid = -1; }
+}
+
 static mp_obj_t chan_close(mp_obj_t self_in)
 {
     qnx_chan_obj_t *c = MP_OBJ_TO_PTR(self_in);
-    if (c->att) { name_detach(c->att, 0); c->att = NULL; c->chid = -1; }
-    else if (c->chid != -1) { ChannelDestroy(c->chid); c->chid = -1; }
+    /* Fail an unanswered message now: after the channel is gone its rcvid
+     * may belong to another channel's sender. */
+    if (c->last && !c->last->replied) {
+        c->last->replied = true;
+        MsgError(c->last->rcvid, EIO);
+    }
+    chan_destroy(c);
     return mp_const_none;
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(chan_close_obj, chan_close);
+
+/* Finaliser: during a GC sweep `last` may already be freed, so don't touch it
+ * (its own finaliser fails it with EIO). */
+static mp_obj_t chan_del(mp_obj_t self_in)
+{
+    chan_destroy(MP_OBJ_TO_PTR(self_in));
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(chan_del_obj, chan_del);
 
 static mp_obj_t chan_receive_impl(qnx_chan_obj_t *c, long long ns)
 {
@@ -192,13 +226,20 @@ static mp_obj_t chan_receive_impl(qnx_chan_obj_t *c, long long ns)
     }
     c->last = NULL;
     union { struct _pulse p; char b[512]; } buf;
+    uint64_t t0 = ClockCycles();
+    uint64_t cps = SYSPAGE_ENTRY(qtime)->cycles_per_sec;
     for (;;) {
         struct _msg_info info;
-        MP_THREAD_GIL_EXIT();
-        qp_arm_timeout(ns, _NTO_TIMEOUT_RECEIVE);
+        long long left = ns;                     /* re-arm only the time left */
+        if (ns >= 0) {
+            long long el = (long long)((double)(ClockCycles() - t0) * 1e9 / (double)cps);
+            left = el >= ns ? 0 : ns - el;
+        }
+        BLOCK_ENTER();
+        qp_arm_timeout(left, _NTO_TIMEOUT_RECEIVE);
         int rcvid = MsgReceive(c->chid, &buf, sizeof buf, &info);
         int err = errno;
-        MP_THREAD_GIL_ENTER();
+        BLOCK_EXIT();
         if (rcvid == -1) {
             if (err == ETIMEDOUT) return mp_const_none;
             if (err == EINTR) { mp_handle_pending(true); continue; }
@@ -232,12 +273,13 @@ static mp_obj_t chan_receive_impl(qnx_chan_obj_t *c, long long ns)
                 vstr_clear(&v);
                 mp_raise_OSError(e);
             }
+            mp_obj_t data = mp_obj_new_bytes_from_vstr(&v);   /* may raise: before m exists */
             m = mp_obj_malloc_with_finaliser(qnx_msg_obj_t, &qnx_msg_type);
             m->rcvid = rcvid;
             m->pid = info.pid;
             m->scoid = info.scoid;
-            m->replied = false;
-            m->data = mp_obj_new_bytes_from_vstr(&v);
+            m->data = data;
+            m->replied = false;                                /* armed: finaliser may now answer */
             nlr_pop();
         } else {
             MsgError(rcvid, ENOMEM);              /* don't strand the sender */
@@ -279,7 +321,7 @@ static void chan_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest)
 static const mp_rom_map_elem_t chan_locals[] = {
     { MP_ROM_QSTR(MP_QSTR_receive), MP_ROM_PTR(&chan_receive_obj) },
     { MP_ROM_QSTR(MP_QSTR_close), MP_ROM_PTR(&chan_close_obj) },
-    { MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&chan_close_obj) },
+    { MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&chan_del_obj) },
     { MP_ROM_QSTR(MP_QSTR___enter__), MP_ROM_PTR(&mp_identity_obj) },
     { MP_ROM_QSTR(MP_QSTR___exit__), MP_ROM_PTR(&ctx_exit_obj) },
 };
@@ -327,15 +369,20 @@ static mp_obj_t conn_send(size_t n_args, const mp_obj_t *args)
     bool raw = n_args > 4 && mp_obj_is_true(args[4]);
     vstr_t v;
     vstr_init_len(&v, rsz);
-    MP_THREAD_GIL_EXIT();
+    uint64_t t0 = ClockCycles();
+    BLOCK_ENTER();
     qp_arm_timeout(ns, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY);
     long st = MsgSend(c->coid, b.buf, b.len, v.buf, rsz);
     int err = errno;
-    MP_THREAD_GIL_ENTER();
+    BLOCK_EXIT();
     if (st == -1) {
         vstr_clear(&v);
         if (err == EINTR) mp_handle_pending(true);   /* Ctrl-C -> KeyboardInterrupt */
-        if (err == EINTR && ns >= 0) err = ETIMEDOUT;
+        if (err == EINTR && ns >= 0) {               /* timeout, or a signal? */
+            uint64_t cps = SYSPAGE_ENTRY(qtime)->cycles_per_sec;
+            double el = (double)(ClockCycles() - t0) * 1e9 / (double)cps;
+            if (el >= ns - ns / 20) err = ETIMEDOUT;
+        }
         raise_errno(err);                              /* never resend: the server may have it */
     }
     if (raw) {
@@ -398,18 +445,20 @@ static const mp_obj_type_t qnx_rm_type, qnx_req_type;
 
 static mp_obj_t rm_make_new(const mp_obj_type_t *type, size_t n_args, size_t n_kw, const mp_obj_t *args)
 {
-    enum { ARG_path, ARG_mode, ARG_events };
+    enum { ARG_path, ARG_mode, ARG_events, ARG_devctl };
     static const mp_arg_t allowed[] = {
         { MP_QSTR_path, MP_ARG_REQUIRED | MP_ARG_OBJ, {.u_obj = MP_OBJ_NULL} },
         { MP_QSTR_mode, MP_ARG_INT, {.u_int = 0666} },
         { MP_QSTR_events, MP_ARG_BOOL, {.u_bool = false} },
+        { MP_QSTR_devctl, MP_ARG_BOOL, {.u_bool = false} },
     };
     mp_arg_val_t a[MP_ARRAY_SIZE(allowed)];
     mp_arg_parse_all_kw_array(n_args, n_kw, args, MP_ARRAY_SIZE(allowed), allowed, a);
     const char *path = mp_obj_str_get_str(a[ARG_path].u_obj);
     if (path[0] != '/') mp_raise_ValueError(MP_ERROR_TEXT("path must be absolute"));
     qnx_rm_obj_t *r = mp_obj_malloc_with_finaliser(qnx_rm_obj_t, type);
-    r->rm = qp_resmgr_create(path, a[ARG_mode].u_int, a[ARG_events].u_bool);
+    r->rm = qp_resmgr_create(path, a[ARG_mode].u_int,
+        (a[ARG_events].u_bool ? QP_RM_EVENTS : 0) | (a[ARG_devctl].u_bool ? QP_RM_DEVCTL : 0));
     if (!r->rm) raise_errno(errno);
     return MP_OBJ_FROM_PTR(r);
 }
@@ -427,10 +476,10 @@ static mp_obj_t rm_wait_impl(qnx_rm_obj_t *r, long long ns)
     if (!r->rm) mp_raise_ValueError(MP_ERROR_TEXT("resource manager is closed"));
     qp_request_t req;
     for (;;) {
-        MP_THREAD_GIL_EXIT();
+        BLOCK_ENTER();
         int rc = qp_resmgr_wait(r->rm, &req, ns);
         int err = errno;
-        MP_THREAD_GIL_ENTER();
+        BLOCK_EXIT();
         if (rc == 0) break;
         if (err == ETIMEDOUT) return mp_const_none;
         if (err == EINTR) { mp_handle_pending(true); continue; }
@@ -439,7 +488,8 @@ static mp_obj_t rm_wait_impl(qnx_rm_obj_t *r, long long ns)
     qnx_req_obj_t *q = mp_obj_malloc(qnx_req_obj_t, &qnx_req_type);
     q->owner = r;
     q->req = req;
-    q->data = req.kind == QP_REQ_WRITE ? mp_obj_new_bytes(req.data, req.len) : mp_const_empty_bytes;
+    q->data = (req.kind == QP_REQ_WRITE || req.kind == QP_REQ_DEVCTL)
+              ? mp_obj_new_bytes(req.data, req.len) : mp_const_empty_bytes;
     return MP_OBJ_FROM_PTR(q);
 }
 
@@ -499,12 +549,18 @@ static void req_done(qnx_req_obj_t *q, int rc)
     }
 }
 
-/* read: reply(content)  write: reply(n=None) */
+/* read: reply(content)  write: reply(n=None)  devctl: reply(data=b'', ret=0) */
 static mp_obj_t req_reply(size_t n_args, const mp_obj_t *args)
 {
     qnx_req_obj_t *q = MP_OBJ_TO_PTR(args[0]);
     qp_resmgr_t *rm = req_rm(q);
-    if (q->req.kind == QP_REQ_WRITE) {
+    if (q->req.kind == QP_REQ_DEVCTL) {
+        mp_buffer_info_t b = {0};
+        if (n_args > 1 && args[1] != mp_const_none)
+            mp_get_buffer_raise(args[1], &b, MP_BUFFER_READ);
+        int ret = n_args > 2 ? mp_obj_get_int(args[2]) : 0;
+        req_done(q, qp_req_reply_devctl(rm, &q->req, ret, b.buf, b.len));
+    } else if (q->req.kind == QP_REQ_WRITE) {
         size_t n = n_args > 1 && args[1] != mp_const_none ? (size_t)mp_obj_get_int(args[1]) : q->req.len;
         req_done(q, qp_req_reply_written(rm, &q->req, n));
     } else {
@@ -515,7 +571,7 @@ static mp_obj_t req_reply(size_t n_args, const mp_obj_t *args)
     }
     return mp_const_none;
 }
-static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(req_reply_obj, 1, 2, req_reply);
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(req_reply_obj, 1, 3, req_reply);
 
 static mp_obj_t req_reply_stream(mp_obj_t self_in, mp_obj_t data)
 {
@@ -543,7 +599,7 @@ static void req_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest)
     if (dest[0] != MP_OBJ_NULL) return;
     switch (attr) {
     case MP_QSTR_kind: {
-        static const qstr k[] = {MP_QSTR_none, MP_QSTR_read, MP_QSTR_write, MP_QSTR_open, MP_QSTR_close};
+        static const qstr k[] = {MP_QSTR_none, MP_QSTR_read, MP_QSTR_write, MP_QSTR_open, MP_QSTR_close, MP_QSTR_devctl};
         dest[0] = MP_OBJ_NEW_QSTR(k[q->req.kind]);
         break;
     }
@@ -556,6 +612,7 @@ static void req_attr(mp_obj_t self_in, qstr attr, mp_obj_t *dest)
     }
     case MP_QSTR_pid: dest[0] = mp_obj_new_int(q->req.pid); break;
     case MP_QSTR_nbytes: dest[0] = mp_obj_new_int_from_uint(q->req.nbytes); break;
+    case MP_QSTR_dcmd: dest[0] = mp_obj_new_int_from_uint((unsigned)q->req.dcmd); break;
     case MP_QSTR_offset: dest[0] = mp_obj_new_int_from_ll(q->req.offset); break;
     case MP_QSTR_pending: dest[0] = mp_obj_new_bool(q->req.pending); break;
     default: dest[1] = MP_OBJ_SENTINEL;
@@ -572,6 +629,35 @@ static MP_DEFINE_CONST_DICT(req_locals_dict, req_locals);
 static MP_DEFINE_CONST_OBJ_TYPE(qnx_req_type, MP_QSTR_Request, MP_TYPE_FLAG_NONE,
     attr, req_attr, locals_dict, &req_locals_dict);
 
+/* devctl(fd, dcmd, data=b'', size=None) -> (dev_info, bytes) */
+static mp_obj_t qnx_devctl(size_t n_args, const mp_obj_t *args)
+{
+    int fd = mp_obj_get_int(args[0]);
+    unsigned dcmd = (unsigned)mp_obj_get_int_truncated(args[1]);
+    mp_buffer_info_t b = {0};
+    if (n_args > 2 && args[2] != mp_const_none)
+        mp_get_buffer_raise(args[2], &b, MP_BUFFER_READ);
+    size_t n = b.len;
+    if (n_args > 3 && args[3] != mp_const_none && (size_t)mp_obj_get_int(args[3]) > n)
+        n = mp_obj_get_int(args[3]);
+    vstr_t v;
+    vstr_init_len(&v, n);
+    memset(v.buf, 0, n);
+    if (b.len) memcpy(v.buf, b.buf, b.len);
+    int info = 0;
+    BLOCK_ENTER();
+    int rc = devctl(fd, (int)dcmd, n ? v.buf : NULL, n, &info);
+    BLOCK_EXIT();
+    if (rc != EOK) {
+        vstr_clear(&v);
+        if (rc == EINTR) mp_handle_pending(true);
+        raise_errno(rc);
+    }
+    mp_obj_t t[2] = { mp_obj_new_int(info), mp_obj_new_bytes_from_vstr(&v) };
+    return mp_obj_new_tuple(2, t);
+}
+static MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(qnx_devctl_obj, 2, 4, qnx_devctl);
+
 /* ------------------------------------------------------------------ */
 static const mp_rom_map_elem_t qnx_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_qnx) },
@@ -583,6 +669,11 @@ static const mp_rom_map_elem_t qnx_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_Request), MP_ROM_PTR(&qnx_req_type) },
     { MP_ROM_QSTR(MP_QSTR_open), MP_ROM_PTR(&qnx_open_obj) },
     { MP_ROM_QSTR(MP_QSTR_connect), MP_ROM_PTR(&qnx_connect_obj) },
+    { MP_ROM_QSTR(MP_QSTR_devctl), MP_ROM_PTR(&qnx_devctl_obj) },
+    { MP_ROM_QSTR(MP_QSTR_DEVDIR_NONE), MP_ROM_INT(0) },
+    { MP_ROM_QSTR(MP_QSTR_DEVDIR_TO), MP_ROM_INT(0x80000000u) },
+    { MP_ROM_QSTR(MP_QSTR_DEVDIR_FROM), MP_ROM_INT(0x40000000) },
+    { MP_ROM_QSTR(MP_QSTR_DEVDIR_TOFROM), MP_ROM_INT(0xC0000000u) },
 };
 static MP_DEFINE_CONST_DICT(qnx_module_globals, qnx_module_globals_table);
 

@@ -8,7 +8,7 @@ run()  { printf '\033[1;33m# %s\033[0m\n' "$*"; sh -c "$*"; }
 
 step "1. A QNX device written in 16 lines of Python"
 run "uname -sr; python3 -V"
-run "cat sensor.py | grep -v '^\s*#' | sed '/^\"\"\"/,/^\"\"\"/d'"
+run "cat sensor.py | grep -v '^[[:space:]]*#' | sed '/^\"\"\"/,/^\"\"\"/d'"
 
 step "2. Start it - /dev/sensor appears"
 python3 sensor.py & SP=$!; sleep 1
@@ -43,18 +43,18 @@ sleep 0.5
 step "7. Crash safety: kill -9 the server, the kernel removes the path"
 run "kill -9 $SP; sleep 0.3; ls /dev/sensor"
 
-step "8. Same script on MicroPython - first MicroPython port for QNX"
+step "8. Same script on MicroPython - a new MicroPython port for QNX"
 run "./micropython -c 'import sys; print(sys.platform, sys.implementation.version)'"
 ./micropython sensor.py & MP=$!; sleep 0.5
 run "cat /dev/sensor; ls -l micropython qnxpy.so"
 kill $MP; sleep 0.3
 
-step "9. HIL test: mock /dev/sensor in Python, test the real C thermostat"
-run "python3 -m unittest -v test_thermostat 2>&1 | tail -8"
+step "9. HIL test: mock the sensor and the devctl-driven heater in Python, test the real C thermostat"
+run "python3 -m unittest -v test_thermostat 2>&1 | tail -9"
 
 step "10. Numbers (QEMU/TCG emulation - compare rows, not absolutes)"
 run "python3 bench.py | grep -v '^{'"
 
 step "11. Test suites on target"
-run "python3 -m unittest test_qnxpy test_micropython 2>&1 | tail -3"
+run "python3 -m unittest test_qnxpy test_micropython test_thermostat 2>&1 | tail -3"
 printf '\n\033[1;32mqnxpy - github.com/benji282007/qnxpy\033[0m\n'

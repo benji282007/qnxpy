@@ -20,6 +20,8 @@
 #include <sys/dispatch.h>
 #include <sys/iomsg.h>
 #include <sys/neutrino.h>
+#include <devctl.h>
+#include <sys/syspage.h>
 
 #include "qnxpy_core.h"
 
@@ -111,6 +113,13 @@ static void Message_dealloc(MessageObject *m)
     Py_TYPE(m)->tp_free((PyObject *)m);
 }
 
+/* Nanoseconds since a ClockCycles() stamp: tells a timeout from a signal. */
+static long long elapsed_ns(uint64_t t0)
+{
+    uint64_t cps = SYSPAGE_ENTRY(qtime)->cycles_per_sec;
+    return (long long)((double)(ClockCycles() - t0) * 1e9 / (double)cps);
+}
+
 static int check_unreplied(MessageObject *m)
 {
     if (m->replied) {
@@ -142,11 +151,14 @@ static PyObject *Message_reply(MessageObject *m, PyObject *args, PyObject *kw)
     long status = st == Py_None ? (long)b.len : PyLong_AsLong(st);
     if (status == -1 && PyErr_Occurred()) { PyBuffer_Release(&b); return NULL; }
     int r, err = 0;
+    PyObject *ch = (PyObject *)m->ch;      /* the channel must outlive the reply */
+    Py_XINCREF(ch);
     msg_settle(m);
     Py_BEGIN_ALLOW_THREADS
     r = MsgReply(m->rcvid, status, b.buf, b.len);
     if (r == -1) err = errno;
     Py_END_ALLOW_THREADS
+    Py_XDECREF(ch);
     PyBuffer_Release(&b);
     return reply_result(r, err);
 }
@@ -157,9 +169,13 @@ static PyObject *Message_error(MessageObject *m, PyObject *arg)
     if (e == -1 && PyErr_Occurred()) return NULL;
     if (m->gone) Py_RETURN_FALSE;
     if (!check_unreplied(m)) return NULL;
+    PyObject *ch = (PyObject *)m->ch;
+    Py_XINCREF(ch);
     msg_settle(m);
     int r = MsgError(m->rcvid, e);
-    return reply_result(r, r == -1 ? errno : 0);
+    int err = r == -1 ? errno : 0;
+    Py_XDECREF(ch);
+    return reply_result(r, err);
 }
 
 static PyObject *Message_get_type(MessageObject *m, void *c)
@@ -214,7 +230,7 @@ static int Channel_init(ChannelObject *c, PyObject *args, PyObject *kw)
     const char *name = NULL;
     if (!PyArg_ParseTupleAndKeywords(args, kw, "|z", kwl, &name))
         return -1;
-    if (c->att || c->chid > 0) { PyErr_SetString(PyExc_RuntimeError, "Channel already initialised"); return -1; }
+    if (c->att || c->chid > 0 || c->name) { PyErr_SetString(PyExc_RuntimeError, "Channel already initialised"); return -1; }
     c->chid = -1;
     if (name) {
         Py_BEGIN_ALLOW_THREADS
@@ -233,8 +249,28 @@ static int Channel_init(ChannelObject *c, PyObject *args, PyObject *kw)
 
 static void channel_close(ChannelObject *c)
 {
+    /* Fail unanswered messages now: once the channel is gone their rcvids may
+     * belong to another channel's senders. msg_settle drops each message's
+     * reference to us, so keep ourselves alive while walking the list. */
+    if (c->outstanding) {
+        Py_INCREF((PyObject *)c);
+        while (c->outstanding) {
+            MessageObject *o = c->outstanding;
+            MsgError(o->rcvid, EIO);
+            o->gone = 1;
+            msg_settle(o);
+        }
+        Py_DECREF((PyObject *)c);
+    }
     if (c->att) { name_detach(c->att, 0); c->att = NULL; c->chid = -1; }
     else if (c->chid != -1) { ChannelDestroy(c->chid); c->chid = -1; }
+}
+
+static PyObject *Channel_new(PyTypeObject *t, PyObject *a, PyObject *k)
+{
+    ChannelObject *c = (ChannelObject *)t->tp_alloc(t, 0);
+    if (c) c->chid = -1;                    /* never ChannelDestroy(0) on a failed __init__ */
+    return (PyObject *)c;
 }
 
 static void Channel_dealloc(ChannelObject *c)
@@ -258,12 +294,17 @@ static PyObject *Channel_receive(ChannelObject *c, PyObject *args, PyObject *kw)
 
     char *buf = PyMem_RawMalloc(bufsize);
     if (!buf) return PyErr_NoMemory();
+    uint64_t t0 = ClockCycles();
 
     for (;;) {
         struct _msg_info info;
         int rcvid, err = 0;
+        /* Internal pulses, filtered messages and signals loop back here:
+         * arm only what is left of the caller's timeout. */
+        long long left = ns;
+        if (ns >= 0) { long long el = elapsed_ns(t0); left = el >= ns ? 0 : ns - el; }
         Py_BEGIN_ALLOW_THREADS
-        arm_timeout(ns, _NTO_TIMEOUT_RECEIVE);
+        arm_timeout(left, _NTO_TIMEOUT_RECEIVE);
         rcvid = MsgReceive(c->chid, buf, bufsize, &info);
         if (rcvid == -1) err = errno;
         Py_END_ALLOW_THREADS
@@ -371,7 +412,7 @@ static PyMemberDef Channel_members[] = {
 static PyTypeObject ChannelType = {
     PyVarObject_HEAD_INIT(NULL, 0)
     .tp_name = "qnxpy.Channel", .tp_basicsize = sizeof(ChannelObject),
-    .tp_flags = Py_TPFLAGS_DEFAULT, .tp_new = PyType_GenericNew,
+    .tp_flags = Py_TPFLAGS_DEFAULT, .tp_new = Channel_new,
     .tp_init = (initproc)Channel_init, .tp_dealloc = (destructor)Channel_dealloc,
     .tp_methods = Channel_methods, .tp_members = Channel_members,
     .tp_iter = Channel_iter, .tp_iternext = (iternextfunc)Channel_next,
@@ -409,6 +450,7 @@ static PyObject *Connection_send(ConnectionObject *c, PyObject *args, PyObject *
     PyObject *out = PyBytes_FromStringAndSize(NULL, rsz);
     if (!out) { PyBuffer_Release(&b); return NULL; }
     long st; int err = 0;
+    uint64_t t0 = ClockCycles();
     Py_BEGIN_ALLOW_THREADS
     arm_timeout(ns, _NTO_TIMEOUT_SEND | _NTO_TIMEOUT_REPLY);
     st = MsgSend(c->coid, b.buf, b.len, PyBytes_AS_STRING(out), rsz);
@@ -420,7 +462,7 @@ static PyObject *Connection_send(ConnectionObject *c, PyObject *args, PyObject *
         if (err == EINTR && PyErr_CheckSignals() < 0) return NULL;
         /* With a timeout armed, a server that honours the unblock pulse
          * answers EINTR: report that as the timeout it is. */
-        if (err == EINTR && ns >= 0) err = ETIMEDOUT;
+        if (err == EINTR && ns >= 0 && elapsed_ns(t0) >= ns - ns / 20) err = ETIMEDOUT;
         errno = err;
         return PyErr_SetFromErrno(err == ETIMEDOUT ? PyExc_TimeoutError : PyExc_OSError);
     }
@@ -526,15 +568,15 @@ typedef struct {
 
 static int ResMgr_init(ResMgrObject *r, PyObject *args, PyObject *kw)
 {
-    static char *kwl[] = {"path", "mode", "events", NULL};
+    static char *kwl[] = {"path", "mode", "events", "devctl", NULL};
     const char *path;
-    int mode = 0666, events = 0;
-    if (!PyArg_ParseTupleAndKeywords(args, kw, "s|ip", kwl, &path, &mode, &events))
+    int mode = 0666, events = 0, dc = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "s|ipp", kwl, &path, &mode, &events, &dc))
         return -1;
     if (r->rm) { PyErr_SetString(PyExc_RuntimeError, "ResMgr already initialised"); return -1; }
     if (path[0] != '/') { PyErr_SetString(PyExc_ValueError, "path must be absolute, e.g. '/dev/sensor'"); return -1; }
     Py_BEGIN_ALLOW_THREADS
-    r->rm = qp_resmgr_create(path, (mode_t)mode, events);
+    r->rm = qp_resmgr_create(path, mode, (events ? QP_RM_EVENTS : 0) | (dc ? QP_RM_DEVCTL : 0));
     Py_END_ALLOW_THREADS
     if (!r->rm) {
         int e = errno;
@@ -584,7 +626,8 @@ static PyObject *ResMgr_wait(ResMgrObject *r, PyObject *args, PyObject *kw)
     if (!q) return NULL;
     q->req = req;
     q->owner = r; Py_INCREF(r);
-    q->data = req.kind == QP_REQ_WRITE ? PyBytes_FromStringAndSize(req.data, req.len) : PyBytes_FromStringAndSize("", 0);
+    q->data = (req.kind == QP_REQ_WRITE || req.kind == QP_REQ_DEVCTL)
+              ? PyBytes_FromStringAndSize(req.data, req.len) : PyBytes_FromStringAndSize("", 0);
     if (!q->data) { Py_DECREF(q); return NULL; }
     return (PyObject *)q;
 }
@@ -689,13 +732,15 @@ static PyObject *req_done(RequestObject *q, int rc)
     Py_RETURN_NONE;
 }
 
-static PyObject *Request_reply(RequestObject *q, PyObject *args)
+static PyObject *Request_reply(RequestObject *q, PyObject *args, PyObject *kw)
 {
-    Py_buffer b = {0};
     PyObject *o = NULL;
-    if (!PyArg_ParseTuple(args, "|O", &o)) return NULL;
-    qp_resmgr_t *rm = req_rm(q);
-    if (!rm) return NULL;
+    int ret = 0;
+    static char *kwl[] = {"data", "ret", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "|Oi", kwl, &o, &ret)) return NULL;
+
+    /* Convert arguments first: __index__/__buffer__ may run Python code (and
+     * switch threads), so the request is checked only right before replying. */
     if (q->req.kind == QP_REQ_WRITE) {
         Py_ssize_t n = q->req.len;
         if (o && o != Py_None) {
@@ -705,26 +750,33 @@ static PyObject *Request_reply(RequestObject *q, PyObject *args)
                 return NULL;
             }
         }
+        qp_resmgr_t *rm = req_rm(q);
+        if (!rm) return NULL;
         return req_done(q, qp_req_reply_written(rm, &q->req, n < 0 ? 0 : (size_t)n));
     }
-    if (o && PyUnicode_Check(o)) {
-        PyObject *enc = PyUnicode_AsUTF8String(o);
-        if (!enc) return NULL;
-        int rc = qp_req_reply_content(rm, &q->req, PyBytes_AS_STRING(enc), PyBytes_GET_SIZE(enc));
-        Py_DECREF(enc);
-        return req_done(q, rc);
+
+    Py_buffer b = {0};
+    PyObject *enc = NULL;
+    if (o && PyUnicode_Check(o)) { o = enc = PyUnicode_AsUTF8String(o); if (!o) return NULL; }
+    if (o && o != Py_None && PyObject_GetBuffer(o, &b, PyBUF_SIMPLE) < 0) { Py_XDECREF(enc); return NULL; }
+    PyObject *res = NULL;
+    qp_resmgr_t *rm = req_rm(q);
+    if (rm) {
+        int rc = q->req.kind == QP_REQ_DEVCTL
+               ? qp_req_reply_devctl(rm, &q->req, ret, b.buf, b.buf ? (size_t)b.len : 0)
+               : qp_req_reply_content(rm, &q->req, b.buf, b.buf ? (size_t)b.len : 0);
+        res = req_done(q, rc);
     }
-    if (o && PyObject_GetBuffer(o, &b, PyBUF_SIMPLE) < 0) return NULL;
-    int rc = qp_req_reply_content(rm, &q->req, b.buf, b.len);
-    if (o) PyBuffer_Release(&b);
-    return req_done(q, rc);
+    if (b.buf) PyBuffer_Release(&b);
+    Py_XDECREF(enc);
+    return res;
 }
 
 static PyObject *Request_reply_stream(RequestObject *q, PyObject *args)
 {
     Py_buffer b;
     if (!PyArg_ParseTuple(args, "y*", &b)) return NULL;
-    qp_resmgr_t *rm = req_rm(q);
+    qp_resmgr_t *rm = req_rm(q);             /* after conversion, see reply() */
     if (!rm) { PyBuffer_Release(&b); return NULL; }
     int rc = qp_req_reply_stream(rm, &q->req, b.buf, b.len);
     PyBuffer_Release(&b);
@@ -747,12 +799,14 @@ static const char *kind_name(int k)
     case QP_REQ_WRITE: return "write";
     case QP_REQ_OPEN: return "open";
     case QP_REQ_CLOSE: return "close";
+    case QP_REQ_DEVCTL: return "devctl";
     default: return "none";
     }
 }
 static PyObject *Request_get_kind(RequestObject *q, void *c) { return PyUnicode_FromString(kind_name(q->req.kind)); }
 static PyObject *Request_get_pid(RequestObject *q, void *c) { return PyLong_FromLong(q->req.pid); }
 static PyObject *Request_get_nbytes(RequestObject *q, void *c) { return PyLong_FromSize_t(q->req.nbytes); }
+static PyObject *Request_get_dcmd(RequestObject *q, void *c) { return PyLong_FromUnsignedLong((unsigned)q->req.dcmd); }
 static PyObject *Request_get_offset(RequestObject *q, void *c) { return PyLong_FromLongLong(q->req.offset); }
 static PyObject *Request_get_pending(RequestObject *q, void *c)
 {
@@ -768,10 +822,12 @@ static PyObject *Request_repr(RequestObject *q)
 }
 
 static PyMethodDef Request_methods[] = {
-    {"reply", (PyCFunction)Request_reply, METH_VARARGS,
-     "read:  reply(content) - `content` (bytes or str) is the whole current file content;\n"
-     "       qnxpy slices it at the client's offset, so `cat` prints it once and stops.\n"
-     "write: reply(n=None) - acknowledge n bytes (default: all of them)."},
+    {"reply", (PyCFunction)(void (*)(void))Request_reply, METH_VARARGS | METH_KEYWORDS,
+     "read:   reply(content) - `content` (bytes or str) is the whole current file content;\n"
+     "        qnxpy slices it at the client's offset, so `cat` prints it once and stops.\n"
+     "write:  reply(n=None) - acknowledge n bytes (default: all of them).\n"
+     "devctl: reply(data=b'', ret=0) - devctl() returns EOK, *dev_info = ret,\n"
+     "        data is copied back to the client (capped at req.nbytes)."},
     {"reply_stream", (PyCFunction)Request_reply_stream, METH_VARARGS,
      "reply_stream(chunk) - answer a read with raw bytes (no slicing), e.g. for endless streams."},
     {"error", (PyCFunction)Request_error, METH_O, "error(errno) - fail the client's read()/write()."},
@@ -782,9 +838,10 @@ static PyMemberDef Request_members[] = {
     {NULL}
 };
 static PyGetSetDef Request_getset[] = {
-    {"kind", (getter)Request_get_kind, NULL, "'read', 'write', 'open' or 'close'", NULL},
+    {"kind", (getter)Request_get_kind, NULL, "'read', 'write', 'devctl', 'open' or 'close'", NULL},
     {"pid", (getter)Request_get_pid, NULL, "client process id", NULL},
-    {"nbytes", (getter)Request_get_nbytes, NULL, "bytes requested (read)", NULL},
+    {"nbytes", (getter)Request_get_nbytes, NULL, "bytes requested (read) / reply capacity (devctl)", NULL},
+    {"dcmd", (getter)Request_get_dcmd, NULL, "devctl command code (devctl)", NULL},
     {"offset", (getter)Request_get_offset, NULL, "client's current file offset", NULL},
     {"pending", (getter)Request_get_pending, NULL, "True until answered", NULL},
     {"text", (getter)Request_get_text, NULL, "data decoded as UTF-8", NULL},
@@ -827,7 +884,36 @@ static PyObject *mod_clock_ns(PyObject *m, PyObject *u)
     return PyLong_FromUnsignedLongLong(ClockCycles());
 }
 
+static PyObject *mod_devctl(PyObject *m, PyObject *args, PyObject *kw)
+{
+    static char *kwl[] = {"fd", "dcmd", "data", "size", NULL};
+    int fd; unsigned int dcmd; Py_buffer b = {0}; Py_ssize_t size = -1;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "iI|y*n", kwl, &fd, &dcmd, &b, &size)) return NULL;
+    Py_ssize_t n = b.buf ? b.len : 0;
+    if (size > n) n = size;
+    PyObject *out = PyBytes_FromStringAndSize(NULL, n);
+    if (!out) { if (b.buf) PyBuffer_Release(&b); return NULL; }
+    char *p = PyBytes_AS_STRING(out);
+    memset(p, 0, n);
+    if (b.buf) { memcpy(p, b.buf, b.len); PyBuffer_Release(&b); }
+    int info = 0, rc;
+    Py_BEGIN_ALLOW_THREADS
+    rc = devctl(fd, (int)dcmd, n ? p : NULL, n, &info);
+    Py_END_ALLOW_THREADS
+    if (rc != EOK) {
+        Py_DECREF(out);
+        if (rc == EINTR && PyErr_CheckSignals() < 0) return NULL;
+        errno = rc;
+        return PyErr_SetFromErrno(PyExc_OSError);
+    }
+    return Py_BuildValue("(iN)", info, out);
+}
+
 static PyMethodDef mod_methods[] = {
+    {"devctl", (PyCFunction)(void (*)(void))mod_devctl, METH_VARARGS | METH_KEYWORDS,
+     "devctl(fd, dcmd, data=b'', size=None) -> (dev_info, bytes)\n"
+     "Call devctl() on an open fd. The buffer is max(len(data), size) bytes; whatever\n"
+     "the driver copies back is returned. Raises OSError with the driver's errno."},
     {"connect", (PyCFunction)(void (*)(void))mod_connect, METH_VARARGS | METH_KEYWORDS,
      "connect(pid, chid, nd=0) -> Connection\nConnectAttach() to a channel by pid/chid."},
     {"open", mod_open, METH_VARARGS,
@@ -864,6 +950,10 @@ PyMODINIT_FUNC PyInit_qnxpy(void)
     PyModule_AddObjectRef(m, "Request", (PyObject *)&RequestType);
     PyModule_AddStringConstant(m, "__version__", QNXPY_VERSION);
     PyModule_AddIntConstant(m, "SCHED_FIFO", SCHED_FIFO);
+    PyModule_AddIntConstant(m, "DEVDIR_NONE", DEVDIR_NONE);
+    PyModule_AddIntConstant(m, "DEVDIR_TO", DEVDIR_TO);
+    PyModule_AddIntConstant(m, "DEVDIR_FROM", DEVDIR_FROM);
+    PyModule_AddIntConstant(m, "DEVDIR_TOFROM", DEVDIR_TOFROM);
     PyModule_AddIntConstant(m, "SCHED_RR", SCHED_RR);
     PyModule_AddIntConstant(m, "SCHED_OTHER", SCHED_OTHER);
     PyModule_AddIntConstant(m, "PULSE_CODE_MIN", _PULSE_CODE_MINAVAIL);

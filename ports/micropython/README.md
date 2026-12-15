@@ -42,8 +42,15 @@ git clone https://github.com/benji282007/qnxpy.git ../../../qnxpy
 make MICROPY_USER_C_MODULES=$PWD/../../../qnxpy/micropython
 ```
 
-The patches are being proposed upstream; once merged, the `patches/`
-directory can be dropped.
+### The patches
+
+| patch | what | upstream plan |
+|---|---|---|
+| `0001` | `sys.platform == "qnx"`, no `d_type`, and the `qnx` variant (selects `nto*-gcc` from `QNX_ARCH`) | platform bits upstream; the variant can stay in this recipe if upstream prefers |
+| `0002` | `_thread` locks use semaphores on QNX (QNX mutexes are owner-checked) | upstream, as a correctness fix |
+| `0003` | GC scans threads parked in blocking calls instead of signalling them (fixes a deadlock and spurious `EINTR`; not QNX-specific) | upstream, as a general unix-port fix |
+
+Once they are merged upstream, the `patches/` directory can be dropped.
 
 ## Install and Run
 ```bash

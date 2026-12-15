@@ -346,6 +346,53 @@ class ResourceManager(unittest.TestCase):
         time.sleep(0.2)
         self.assertFalse(os.path.exists("/dev/qnxpy-kill"))
 
+    def test_devctl(self):
+        DCMD = qnxpy.DEVDIR_TOFROM | (8 << 16) | (0x0F << 8) | 0x10
+        seen = []
+        def h(r):
+            if getattr(self, "stop", 0):
+                return False
+            if r.kind == "devctl":
+                seen.append((r.dcmd, r.data, r.nbytes))
+                if r.dcmd == DCMD:
+                    r.reply(r.data[::-1], ret=7)
+                else:
+                    r.error(errno.ENOTTY)
+            else:
+                r.reply(b"")
+        self.start(h, devctl=True)
+        fd = os.open(self.path, os.O_RDWR)
+        try:
+            self.assertEqual(qnxpy.devctl(fd, DCMD, b"abcdefgh"), (7, b"hgfedcba"))
+            with self.assertRaises(OSError) as cm:
+                qnxpy.devctl(fd, DCMD + 1, b"x")
+            self.assertEqual(cm.exception.errno, errno.ENOTTY)
+            # a generic devctl is still answered by the iofunc layer, not Python
+            DCMD_ALL_GETFLAGS = qnxpy.DEVDIR_FROM | (4 << 16) | 0x101
+            qnxpy.devctl(fd, DCMD_ALL_GETFLAGS, size=4)
+        finally:
+            os.close(fd)
+        self.assertEqual(seen[0], (DCMD, b"abcdefgh", 8))
+        self.assertEqual(len(seen), 2)
+
+    def test_wait_timeout(self):
+        rm = qnxpy.ResMgr(self.path)
+        try:
+            t0 = time.monotonic()
+            self.assertIsNone(rm.wait(0.2))
+            self.assertLess(time.monotonic() - t0, 2)
+        finally:
+            rm.close()
+
+    def test_devctl_off_by_default(self):
+        self.start(lambda r: False if getattr(self, "stop", 0) else r.reply(b""))
+        fd = os.open(self.path, os.O_RDWR)
+        try:
+            with self.assertRaises(OSError):              # iofunc default, not Python
+                qnxpy.devctl(fd, qnxpy.DEVDIR_TO | (4 << 16) | 0x0F10, b"abcd")
+        finally:
+            os.close(fd)
+
     def test_zero_write_ack_rejected(self):
         errs = []
         def h(r):

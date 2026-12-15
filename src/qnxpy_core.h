@@ -29,25 +29,31 @@ enum qp_req_kind {
     QP_REQ_WRITE,     /* client called write(); data is in req->data    */
     QP_REQ_OPEN,      /* informational: a client opened the path        */
     QP_REQ_CLOSE,     /* informational: a client closed its last fd     */
+    QP_REQ_DEVCTL,    /* client called devctl(); dcmd + data, answer with ret + bytes */
 };
 
 typedef struct qp_request {
     int          kind;     /* enum qp_req_kind                           */
     int          rcvid;    /* who to reply to (READ/WRITE only)          */
     pid_t        pid;      /* client process id                          */
-    size_t       nbytes;   /* READ: bytes the client asked for           */
+    size_t       nbytes;   /* READ: bytes asked for; DEVCTL: reply capacity */
     off_t        offset;   /* current file offset of the client's fd     */
-    const void  *data;     /* WRITE: payload (valid until next wait)     */
-    size_t       len;      /* WRITE: payload length                      */
+    const void  *data;     /* WRITE/DEVCTL: payload (valid until next wait) */
+    size_t       len;      /* WRITE/DEVCTL: payload length               */
+    int          dcmd;     /* DEVCTL: the command code                   */
     void        *ocb;      /* internal                                   */
     int          pending;  /* 1 until replied/errored                    */
     unsigned     gen;      /* request generation; stale copies are refused */
 } qp_request_t;
 
+#define QP_RM_EVENTS  0x1   /* also report OPEN/CLOSE                          */
+#define QP_RM_DEVCTL  0x2   /* deliver non-generic devctl() commands as DEVCTL */
+
 /* Create a resource manager that owns `path` (e.g. "/dev/sensor").
- * mode is the permission bits (e.g. 0666). Returns NULL and sets errno
- * on failure. Needs PROCMGR_AID_PATHSPACE (root has it by default). */
-qp_resmgr_t *qp_resmgr_create(const char *path, mode_t mode, int want_open_close);
+ * mode is the permission bits (e.g. 0666); flags is QP_RM_*. Without
+ * QP_RM_DEVCTL, devctl() gets the iofunc default answer. Returns NULL and
+ * sets errno on failure. Needs PROCMGR_AID_PATHSPACE (root has it). */
+qp_resmgr_t *qp_resmgr_create(const char *path, mode_t mode, int flags);
 
 /* Block until the next request that needs the binding's attention.
  * Open/close/stat/etc. are handled internally by the iofunc layer.
@@ -68,7 +74,11 @@ int qp_req_reply_stream(qp_resmgr_t *rm, qp_request_t *req, const void *buf, siz
 /* Answer a WRITE: tell the client `n` bytes were consumed. */
 int qp_req_reply_written(qp_resmgr_t *rm, qp_request_t *req, size_t n);
 
-/* Fail a READ/WRITE with an errno value. */
+/* Answer a DEVCTL: devctl() returns EOK, *dev_info_ptr = ret, and up to
+ * nbytes of `buf` are copied back into the client's data buffer. */
+int qp_req_reply_devctl(qp_resmgr_t *rm, qp_request_t *req, int ret, const void *buf, size_t len);
+
+/* Fail a READ/WRITE/DEVCTL with an errno value. */
 int qp_req_error(qp_resmgr_t *rm, qp_request_t *req, int err);
 
 /* Number of currently open client file descriptors. */

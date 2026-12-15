@@ -1,56 +1,59 @@
 """Hardware-in-the-loop style test: the C thermostat binary is tested
-against a *mock* /dev/sensor written in Python. No hardware, no C changes.
+against a *mock* sensor and a *mock* heater relay written in Python.
+No hardware, no changes to the C program.
 
     python3 -m unittest -v test_thermostat
 """
-import errno, os, subprocess, threading, unittest
-import qnxpy
+import errno, os, struct, subprocess, unittest
+from qnxmock import MockDevice
 
-DEV = "/dev/mock-sensor"
 HERE = os.path.dirname(os.path.abspath(__file__))
 THERMOSTAT = os.path.join(HERE, "thermostat")
-
-
-class MockSensor:
-    """Serve whatever reading the test sets; None simulates a failed sensor."""
-    def __init__(self, path):
-        self.reading = "20.0"
-        self.rm = qnxpy.ResMgr(path)
-        threading.Thread(target=self._serve, daemon=True).start()
-
-    def _serve(self):
-        for req in self.rm:
-            if self.reading is None:
-                req.error(errno.EIO)
-            else:
-                req.reply(self.reading + "\n")
+# Same value as the C macro __DIOT(_DCMD_MISC, 0x42, int)
+DCMD_HEATER_SET = 0x80000000 | (4 << 16) | (0x05 << 8) | 0x42   # _DCMD_MISC = 0x05
 
 
 class ThermostatTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.sensor = MockSensor(DEV)
+    def setUp(self):
+        self.sensor = MockDevice("/dev/mock-sensor", read="20.0\n")
+        self.heater = MockDevice("/dev/mock-heater")
+        self.heater.devctl[DCMD_HEATER_SET] = None          # accept the command
+        self.addCleanup(self.sensor.close)
+        self.addCleanup(self.heater.close)
 
     def run_thermostat(self):
-        return subprocess.run([THERMOSTAT, DEV], capture_output=True, text=True, timeout=5)
+        return subprocess.run([THERMOSTAT, self.sensor.path, self.heater.path],
+                              capture_output=True, text=True, timeout=5)
+
+    def heater_commands(self):
+        return [struct.unpack("i", d)[0] for c, d in self.heater.devctls if c == DCMD_HEATER_SET]
 
     def test_cold_turns_heat_on(self):
-        self.sensor.reading = "15.2"
+        self.sensor.read = "15.2\n"
         self.assertEqual(self.run_thermostat().stdout.strip(), "15.2 HEAT_ON")
+        self.assertEqual(self.heater_commands(), [1])
 
     def test_hot_turns_heat_off(self):
-        self.sensor.reading = "23.9"
+        self.sensor.read = "23.9\n"
         self.assertEqual(self.run_thermostat().stdout.strip(), "23.9 HEAT_OFF")
+        self.assertEqual(self.heater_commands(), [0])
 
     def test_comfortable_holds(self):
-        self.sensor.reading = "20.0"
         self.assertEqual(self.run_thermostat().stdout.strip(), "20.0 HOLD")
+        self.assertEqual(self.heater_commands(), [])
 
     def test_sensor_failure_is_reported(self):
-        self.sensor.reading = None
+        self.sensor.fail = errno.EIO
         r = self.run_thermostat()
         self.assertEqual(r.returncode, 3)
         self.assertIn("Input/output error", r.stderr)
+
+    def test_heater_failure_is_reported(self):
+        self.sensor.read = "10.0\n"
+        self.heater.fail = errno.EBUSY
+        r = self.run_thermostat()
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("heater:", r.stderr)
 
 
 if __name__ == "__main__":

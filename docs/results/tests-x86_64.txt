@@ -18,6 +18,8 @@ test_open_missing_name (test_qnxpy.NamedChannel.test_open_missing_name) ... ok
 test_python_to_python (test_qnxpy.NamedChannel.test_python_to_python) ... ok
 test_cat_sees_content_once (test_qnxpy.ResourceManager.test_cat_sees_content_once) ... ok
 test_close_while_waiting_is_refused (test_qnxpy.ResourceManager.test_close_while_waiting_is_refused) ... ok
+test_devctl (test_qnxpy.ResourceManager.test_devctl) ... ok
+test_devctl_off_by_default (test_qnxpy.ResourceManager.test_devctl_off_by_default) ... ok
 test_error_reaches_client (test_qnxpy.ResourceManager.test_error_reaches_client) ... ok
 test_events_and_open_count (test_qnxpy.ResourceManager.test_events_and_open_count) ... ok
 test_kill_9_removes_path (test_qnxpy.ResourceManager.test_kill_9_removes_path) ... ok
@@ -26,10 +28,13 @@ test_partial_reads_slice_content (test_qnxpy.ResourceManager.test_partial_reads_
 test_partial_write_ack (test_qnxpy.ResourceManager.test_partial_write_ack) ... ok
 test_relative_path_rejected (test_qnxpy.ResourceManager.test_relative_path_rejected) ... ok
 test_unanswered_request_fails_with_eio (test_qnxpy.ResourceManager.test_unanswered_request_fails_with_eio) ... ok
+test_wait_timeout (test_qnxpy.ResourceManager.test_wait_timeout) ... ok
 test_write_delivers_data (test_qnxpy.ResourceManager.test_write_delivers_data) ... ok
 test_zero_write_ack_rejected (test_qnxpy.ResourceManager.test_zero_write_ack_rejected) ... ok
 test_c_client_and_pulse (test_micropython.MicroPythonInterop.test_c_client_and_pulse) ... ok
 test_cpython_client_to_micropython_server (test_micropython.MicroPythonInterop.test_cpython_client_to_micropython_server) ... ok
+test_devctl_to_micropython_resmgr (test_micropython.MicroPythonInterop.test_devctl_to_micropython_resmgr) ... ok
+test_gc_while_client_thread_is_blocked (test_micropython.MicroPythonInterop.test_gc_while_client_thread_is_blocked) ... ok
 test_micropython_client_to_cpython_server (test_micropython.MicroPythonInterop.test_micropython_client_to_cpython_server) ... ok
 test_platform (test_micropython.MicroPythonInterop.test_platform) ... ok
 test_send_timeout_and_raw (test_micropython.MicroPythonInterop.test_send_timeout_and_raw) ... ok
@@ -37,10 +42,11 @@ test_sensor_example (test_micropython.MicroPythonInterop.test_sensor_example) ..
 test_unanswered_message_gets_eio (test_micropython.MicroPythonInterop.test_unanswered_message_gets_eio) ... ok
 test_cold_turns_heat_on (test_thermostat.ThermostatTest.test_cold_turns_heat_on) ... ok
 test_comfortable_holds (test_thermostat.ThermostatTest.test_comfortable_holds) ... ok
+test_heater_failure_is_reported (test_thermostat.ThermostatTest.test_heater_failure_is_reported) ... ok
 test_hot_turns_heat_off (test_thermostat.ThermostatTest.test_hot_turns_heat_off) ... ok
 test_sensor_failure_is_reported (test_thermostat.ThermostatTest.test_sensor_failure_is_reported) ... ok
 
 ----------------------------------------------------------------------
-Ran 41 tests in 4.024s
+Ran 47 tests in 5.041s
 
 OK

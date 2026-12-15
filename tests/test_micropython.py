@@ -127,6 +127,50 @@ class MicroPythonInterop(unittest.TestCase):
         finally:
             stop(p)
 
+    def test_gc_while_client_thread_is_blocked(self):
+        # Same-process client/server: the server thread forces a GC while the
+        # client thread is REPLY-blocked on it. Without the GC-parking patch
+        # the GC signal is held off by the kernel and both threads deadlock.
+        # (Everything lives in function scopes: without a GIL, MicroPython
+        # threads must not add globals while another thread reads them.)
+        code = ("import qnx, _thread, gc\n"
+                "N = 200\n"
+                "def srv(ch):\n"
+                "    for i in range(N):\n"
+                "        m = ch.receive()\n"
+                "        junk = [bytearray(512) for _ in range(16)]\n"
+                "        gc.collect()\n"
+                "        m.reply(m.data)\n"
+                "def main():\n"
+                "    ch = qnx.Channel()\n"
+                "    _thread.start_new_thread(srv, (ch,))\n"
+                "    c = qnx.connect(0, ch.chid)\n"
+                "    for i in range(N):\n"
+                "        d = b'%d' % i * 50\n"
+                "        assert c.send(d, 1024) == d\n"
+                "    print('gc-ok')\n"
+                "main()\n")
+        r = subprocess.run([MP, "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertIn("gc-ok", r.stdout, r.stdout + r.stderr)
+
+    def test_devctl_to_micropython_resmgr(self):
+        DCMD = qnxpy.DEVDIR_TOFROM | (4 << 16) | (0x0F << 8) | 0x11
+        code = ("import qnx\n"
+                "for r in qnx.ResMgr('/dev/mp-dc', devctl=True):\n"
+                "    if r.kind == 'devctl':\n"
+                "        r.reply(bytes(reversed(r.data)), 5)\n"
+                "    else:\n"
+                "        r.reply(b'')\n")
+        p = mp_server(code, ready_path="/dev/mp-dc")
+        try:
+            fd = os.open("/dev/mp-dc", os.O_RDWR)
+            try:
+                self.assertEqual(qnxpy.devctl(fd, DCMD, b"abcd"), (5, b"dcba"))
+            finally:
+                os.close(fd)
+        finally:
+            stop(p)
+
     def test_unanswered_message_gets_eio(self):
         code = ("import qnx, gc\n"
                 "ch = qnx.Channel('mp-t3')\n"
