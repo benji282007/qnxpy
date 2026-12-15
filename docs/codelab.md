@@ -195,6 +195,8 @@ for req in qnx.ResMgr("/dev/sensor"):
         req.reply("%.2f\n" % temp)
     elif req.kind == "write":
         try:
+            if not -50 <= float(req.text) <= 150:    # also rejects nan and inf
+                raise ValueError
             target = float(req.text)
             req.reply()                      # accept all bytes
         except ValueError:
@@ -223,8 +225,8 @@ API is in `sensor_c.c`:
 
 ```console
 # python3 loc.py sensor_c.c sensor.py
-   88 lines of code  sensor_c.c
-   16 lines of code  sensor.py
+   89 lines of code  sensor_c.c
+   18 lines of code  sensor.py
 ```
 
 > **Try it:** pass `events=True` to `ResMgr(...)`. You'll then also get `"open"` and `"close"`

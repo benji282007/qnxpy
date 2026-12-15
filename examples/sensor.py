@@ -19,6 +19,8 @@ for req in qnx.ResMgr("/dev/sensor"):
         req.reply("%.2f\n" % temp)
     elif req.kind == "write":
         try:
+            if not -50 <= float(req.text) <= 150:    # also rejects nan and inf
+                raise ValueError
             target = float(req.text)
             req.reply()                      # accept all bytes
         except ValueError:

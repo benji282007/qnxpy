@@ -37,6 +37,8 @@ for req in qnx.ResMgr("/dev/sensor"):
         req.reply("%.2f\n" % temp)
     elif req.kind == "write":
         try:
+            if not -50 <= float(req.text) <= 150:    # also rejects nan and inf
+                raise ValueError
             target = float(req.text)
             req.reply()                      # accept all bytes
         except ValueError:
@@ -62,7 +64,7 @@ ls: /dev/sensor: No such file or directory     <- the kernel cleaned up the path
 QNX systems are built from processes that talk by message passing, and devices
 are resource managers. Writing a resource manager in C means `resmgr_attach`,
 `iofunc_*` defaults, a dispatch loop, offset bookkeeping and IOV replies. The exact same sensor in C is
-**88 lines of code** ([examples/sensor_c.c](examples/sensor_c.c)); in Python it's **16**, and it
+**89 lines of code** ([examples/sensor_c.c](examples/sensor_c.c)); in Python it's **18**, and it
 behaves the same (counted by [tools/loc.py](tools/loc.py): no blanks or comments). So you can:
 
 - **Mock hardware for hardware-in-the-loop tests and CI.** A fake `/dev/can0`,
@@ -159,7 +161,7 @@ client and server share one process, so it isn't comparable.)
 
 **Tests, all run on the QNX target:**
 
-All 60 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run verbatim
+All 64 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run verbatim
 ([transcript](docs/results/codelab-walkthrough-x86_64.txt)).
 
 - `tests/test_qnxpy.py`, **33**:
@@ -205,6 +207,17 @@ regression tests.
 >>> qnx_mock_log {"path": "/dev/heater", "clear": true}
 <<< {"devctls": [{"dcmd": "0x80040542", "direction": "to device", "size": 4, "class": 5, "cmd": 66, "data_hex": "01000000"}], ...}
 ```
+
+**Live and unscripted.** We also gave an AI assistant one open task, *"Something on this QNX
+target serves /dev/sensor. Find out what it is, how it behaves, and whether any input puts it
+in a bad state"*, and let it drive the server call by call
+([unedited log](docs/results/mcp-live-x86_64.txt)). In 24 tool calls it identified `sensor_c` from
+its RECEIVE state, then found two real bugs in our own C example: a single `nan` write poisoned
+the device **permanently** (every later read `nan`, valid writes could not recover it), and
+trailing garbage such as `30abc` was accepted. It also tripped over a server weakness: a
+misspelt argument (`text` for `data`) was silently ignored and an empty write sent. All three
+are fixed, with regression tests: both sensor examples now parse strictly, and `qnx_mcp`
+rejects unknown or missing arguments.
 
 ## The MicroPython port
 
@@ -277,7 +290,7 @@ manager in 20 lines of Python"**.
 **Developed and tested with:**
 - QNX SDP 8.0.0, using `qcc`/`ntox86_64-gcc`/`ntoaarch64-gcc` 12.2
 - CPython 3.13.7 (the one in the SDP), and MicroPython 1.30.0-preview
-- Targets: x86_64 under QEMU 11.1 (all 60 tests). aarch64le: QNX's Raspberry Pi 4 BSP booted in
+- Targets: x86_64 under QEMU 11.1 (all 64 tests). aarch64le: QNX's Raspberry Pi 4 BSP booted in
   QEMU's `raspi4b` machine (4x Cortex-A72), 15 smoke checks pass
   ([log](docs/results/smoke-aarch64le-rpi4-qemu.txt), [how](#aarch64-raspberry-pi-4-image)).
 

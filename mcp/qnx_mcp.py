@@ -530,6 +530,22 @@ TOOLS = [
 ]
 
 
+SCHEMAS = {t[0]: t[2] for t in TOOLS}
+
+
+def _check_args(name, args):
+    """Reject unknown and missing arguments, so a misspelt key is an error
+    instead of being silently ignored (e.g. "text" for "data" sent an empty write)."""
+    schema = SCHEMAS[name]
+    unknown = sorted(set(args) - set(schema["properties"]))
+    if unknown:
+        raise ToolError("unknown argument(s) %s; %s takes: %s" % (
+            ", ".join(unknown), name, ", ".join(schema["properties"]) or "no arguments"))
+    missing = [k for k in schema["required"] if k not in args]
+    if missing:
+        raise ToolError("missing required argument(s): %s" % ", ".join(missing))
+
+
 # ---------------------------------------------------------------------------
 # MCP / JSON-RPC over stdio
 # ---------------------------------------------------------------------------
@@ -579,6 +595,7 @@ class Server:
                 args = params.get("arguments") or {}
                 if not isinstance(args, dict):
                     raise ToolError("arguments must be an object")
+                _check_args(name, args)
                 result = fn(args)
                 return {"content": [{"type": "text", "text": json.dumps(result, indent=1)}],
                         "structuredContent": result, "isError": False}

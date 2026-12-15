@@ -31,6 +31,8 @@ test_unanswered_request_fails_with_eio (test_qnxpy.ResourceManager.test_unanswer
 test_wait_timeout (test_qnxpy.ResourceManager.test_wait_timeout) ... ok
 test_write_delivers_data (test_qnxpy.ResourceManager.test_write_delivers_data) ... ok
 test_zero_write_ack_rejected (test_qnxpy.ResourceManager.test_zero_write_ack_rejected) ... ok
+test_sensor_c (test_qnxpy.SensorExamples.test_sensor_c) ... ok
+test_sensor_py (test_qnxpy.SensorExamples.test_sensor_py) ... ok
 test_c_client_and_pulse (test_micropython.MicroPythonInterop.test_c_client_and_pulse) ... ok
 test_cpython_client_to_micropython_server (test_micropython.MicroPythonInterop.test_cpython_client_to_micropython_server) ... ok
 test_devctl_to_micropython_resmgr (test_micropython.MicroPythonInterop.test_devctl_to_micropython_resmgr) ... ok
@@ -39,6 +41,7 @@ test_micropython_client_to_cpython_server (test_micropython.MicroPythonInterop.t
 test_platform (test_micropython.MicroPythonInterop.test_platform) ... ok
 test_send_timeout_and_raw (test_micropython.MicroPythonInterop.test_send_timeout_and_raw) ... ok
 test_sensor_example (test_micropython.MicroPythonInterop.test_sensor_example) ... ok
+test_sensor_rejects_nan_and_inf (test_micropython.MicroPythonInterop.test_sensor_rejects_nan_and_inf) ... ok
 test_unanswered_message_gets_eio (test_micropython.MicroPythonInterop.test_unanswered_message_gets_eio) ... ok
 test_cold_turns_heat_on (test_thermostat.ThermostatTest.test_cold_turns_heat_on) ... ok
 test_comfortable_holds (test_thermostat.ThermostatTest.test_comfortable_holds) ... ok
@@ -57,9 +60,10 @@ test_initialize_and_list (test_mcp.McpProtocol.test_initialize_and_list) ... ok
 test_malformed_input_keeps_session_alive (test_mcp.McpProtocol.test_malformed_input_keeps_session_alive) ... ok
 test_read_only_by_default (test_mcp.McpProtocol.test_read_only_by_default) ... ok
 test_system_info_and_devices (test_mcp.McpProtocol.test_system_info_and_devices) ... ok
+test_unknown_argument_is_rejected (test_mcp.McpProtocol.test_unknown_argument_is_rejected) ... ok
 test_unknown_method_and_tool (test_mcp.McpProtocol.test_unknown_method_and_tool) ... ok
 
 ----------------------------------------------------------------------
-Ran 60 tests in 28.479s
+Ran 64 tests in 29.967s
 
 OK

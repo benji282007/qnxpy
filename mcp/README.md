@@ -76,6 +76,15 @@ The fix (`examples/thermostat.c`) parses strictly and treats any implausible rea
 fault: heater **off**, exit 5. Regression tests in `examples/test_thermostat.py` cover both
 builds, and the end of the same session verifies the fixed binary.
 
+## Example: a live, unscripted session
+
+[`docs/results/mcp-live-x86_64.txt`](../docs/results/mcp-live-x86_64.txt) is the unedited log
+of an AI assistant given only an open task ("something serves /dev/sensor: what is it, and can
+any input put it in a bad state?") and this server, read/write but no exec. It found that one
+`nan` write poisoned `sensor_c` for good and that `30abc` was accepted (both fixed in
+`examples/sensor_c.c` and `sensor.py`), and that the server ignored a misspelt argument (now
+rejected: unknown or missing arguments are a tool error).
+
 **Why is it hung?** Read-only, with a client stuck on a server that never answers
 ([output](../docs/results/mcp-blocked-on-x86_64.txt)), `qnx_blocked_on` reports:
 *"cat (134467606) sent a message that python3 (134455317) received but has not answered yet"*
@@ -97,6 +106,6 @@ and *"python3 (134455317) is busy (NANOSLEEP), not receiving: the handler for th
 | `qnx_mock_log` | (`clear` needs `--allow-write`) | what a program wrote and sent to a mock, and whether the mock is alive |
 | `qnx_run` | `--allow-exec` | run a program, capture exit code and output |
 
-Tests: `tests/test_mcp.py` (11) drives the server over stdio exactly like a client, including a
+Tests: `tests/test_mcp.py` (12) drives the server over stdio exactly like a client, including a
 deliberately stuck resource manager that `qnx_read` must time out on and `qnx_blocked_on` must
 name.

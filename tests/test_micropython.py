@@ -67,6 +67,26 @@ class MicroPythonInterop(unittest.TestCase):
         time.sleep(0.2)
         self.assertFalse(os.path.exists("/dev/sensor"), "kill -9 must remove the path")
 
+    def test_sensor_rejects_nan_and_inf(self):
+        # Found in a live MCP session: one "nan" write used to poison the reading for good.
+        p = subprocess.Popen([MP, os.path.join(HERE, "sensor.py")])
+        try:
+            for _ in range(100):
+                if os.path.exists("/dev/sensor"):
+                    break
+                time.sleep(0.05)
+            for bad in ("nan", "inf", "-inf", "1e9"):
+                with self.assertRaises(OSError) as cm:
+                    with open("/dev/sensor", "w") as f:
+                        f.write(bad)
+                self.assertEqual(cm.exception.errno, errno.EINVAL, bad)
+            with open("/dev/sensor") as f:
+                self.assertEqual(f.read(), "21.50\n")
+        finally:
+            p.kill(); p.wait(5)
+        time.sleep(0.2)
+        self.assertFalse(os.path.exists("/dev/sensor"), "kill -9 must remove the path")
+
     def test_c_client_and_pulse(self):
         p = subprocess.Popen([MP, os.path.join(HERE, "echo_server.py")],
                              stdout=subprocess.PIPE, text=True)

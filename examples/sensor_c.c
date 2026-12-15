@@ -5,6 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,8 +64,8 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb)
 
     char *end;
     double v = strtod(buf, &end);
-    if (end == buf)
-        return EINVAL;
+    if (end == buf || (*end && *end != '\n') || !isfinite(v) || v < -50 || v > 150)
+        return EINVAL;                  /* reject nan, inf, garbage, nonsense */
     target = v;
 
     _IO_SET_WRITE_NBYTES(ctp, nbytes);

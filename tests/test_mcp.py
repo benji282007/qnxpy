@@ -80,6 +80,16 @@ class McpProtocol(unittest.TestCase):
         _, devs = self.c.call("qnx_list_devices")
         self.assertIn("null", [d["name"] for d in devs["entries"]])
 
+    def test_unknown_argument_is_rejected(self):
+        # A live session passed "text" instead of "data"; it used to send an empty write.
+        r, text = self.c.call("qnx_read", path="/dev/null", bytes=4)
+        self.assertTrue(r["isError"])
+        self.assertIn("unknown argument(s) bytes", text)
+        self.assertIn("max_bytes", text)
+        r, text = self.c.call("qnx_read")
+        self.assertTrue(r["isError"])
+        self.assertIn("missing required argument(s): path", text)
+
     def test_errors_are_tool_errors(self):
         r, text = self.c.call("qnx_read", path="/dev/does-not-exist")
         self.assertTrue(r["isError"])

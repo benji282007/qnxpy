@@ -425,5 +425,41 @@ class ResourceManager(unittest.TestCase):
             qnxpy.ResMgr("dev/nope")
 
 
+class SensorExamples(unittest.TestCase):
+    """examples/sensor.py and its C twin must refuse values that would poison the
+    reading (a live MCP session found that one "nan" write broke sensor_c for good)."""
+
+    def check(self, argv):
+        p = subprocess.Popen(argv, cwd=HERE)
+        try:
+            for _ in range(100):
+                if os.path.exists("/dev/sensor"):
+                    break
+                time.sleep(0.05)
+            for bad in ("nan\n", "inf\n", "-inf\n", "1e9\n", "30abc\n", ""):
+                with self.assertRaises(OSError, msg=repr(bad)) as cm:
+                    fd = os.open("/dev/sensor", os.O_WRONLY)
+                    try:
+                        os.write(fd, bad.encode())
+                    finally:
+                        os.close(fd)
+                self.assertEqual(cm.exception.errno, errno.EINVAL, repr(bad))
+            with open("/dev/sensor", "w") as f:
+                f.write("30\n")
+            with open("/dev/sensor") as f:
+                self.assertEqual(f.read(), "25.75\n")
+        finally:
+            p.kill()
+            p.wait(5)
+        time.sleep(0.2)
+
+    def test_sensor_py(self):
+        self.check([sys.executable, os.path.join(HERE, "sensor.py")])
+
+    @unittest.skipUnless(os.path.exists(os.path.join(HERE, "sensor_c")), "sensor_c not built")
+    def test_sensor_c(self):
+        self.check([os.path.join(HERE, "sensor_c")])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -6,7 +6,7 @@ export PYTHONPATH=${PYTHONPATH:-.}
 step() { printf '\n\033[1;36m== %s\033[0m\n' "$1"; printf '\033[2m(enter)\033[0m'; read _; }
 run()  { printf '\033[1;33m# %s\033[0m\n' "$*"; sh -c "$*"; }
 
-step "1. A QNX device written in 16 lines of Python"
+step "1. A QNX device written in 18 lines of Python"
 run "uname -sr; python3 -V"
 run "cat sensor.py | grep -v '^[[:space:]]*#' | sed '/^\"\"\"/,/^\"\"\"/d'"
 

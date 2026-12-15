@@ -42,7 +42,7 @@ F_SMALL = font(SANS, 26)
 
 # Plain-English captions per demo step (what a voice-over would say).
 CAPTIONS = {
-    1: ("A QNX device in 16 lines of Python",
+    1: ("A QNX device in 18 lines of Python",
         "qnxpy turns a Python loop into a QNX resource manager that owns a path like /dev/sensor."),
     2: ("Start it: /dev/sensor appears",
         "The QNX process manager now routes every open() of /dev/sensor to this Python process."),

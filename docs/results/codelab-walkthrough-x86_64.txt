@@ -1,4 +1,6 @@
 # Codelab walkthrough, run verbatim on QNX 8.0.0 x86_64 (QEMU TCG). '+' lines are the commands.
+# Recorded before the sensor examples gained an input check (after the live MCP session in
+# mcp-live-x86_64.txt); with it, loc.py reports 89 (C) and 18 (Python) lines, not 88 and 16.
 QNX qnx 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
 + python3 -c import qnxpy; print(qnxpy.__version__)
 0.1.0
