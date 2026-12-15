@@ -1,0 +1,33 @@
+test_double_reply_rejected (test_qnxpy.MessagePassing.test_double_reply_rejected) ... ok
+test_error_reply_raises_errno (test_qnxpy.MessagePassing.test_error_reply_raises_errno) ... ok
+test_gil_released_while_blocked (test_qnxpy.MessagePassing.test_gil_released_while_blocked) ... ok
+test_large_message_uses_msgread (test_qnxpy.MessagePassing.test_large_message_uses_msgread) ... ok
+test_pulse (test_qnxpy.MessagePassing.test_pulse) ... ok
+test_pulse_code_validated (test_qnxpy.MessagePassing.test_pulse_code_validated) ... ok
+test_receive_timeout (test_qnxpy.MessagePassing.test_receive_timeout) ... ok
+test_reply_status_truncates (test_qnxpy.MessagePassing.test_reply_status_truncates) ... ok
+test_send_receive_reply (test_qnxpy.MessagePassing.test_send_receive_reply) ... ok
+test_send_timeout (test_qnxpy.MessagePassing.test_send_timeout) ... ok
+test_unreplied_message_gets_eio (test_qnxpy.MessagePassing.test_unreplied_message_gets_eio) ... ok
+test_c_client_to_python_server (test_qnxpy.NamedChannel.test_c_client_to_python_server) ... ok
+test_c_pulse_to_python (test_qnxpy.NamedChannel.test_c_pulse_to_python) ... ok
+test_open_missing_name (test_qnxpy.NamedChannel.test_open_missing_name) ... ok
+test_python_to_python (test_qnxpy.NamedChannel.test_python_to_python) ... ok
+test_cat_sees_content_once (test_qnxpy.ResourceManager.test_cat_sees_content_once) ... ok
+test_error_reaches_client (test_qnxpy.ResourceManager.test_error_reaches_client) ... ok
+test_events_and_open_count (test_qnxpy.ResourceManager.test_events_and_open_count) ... ok
+test_kill_9_removes_path (test_qnxpy.ResourceManager.test_kill_9_removes_path) ... ok
+test_mode_and_stat (test_qnxpy.ResourceManager.test_mode_and_stat) ... ok
+test_partial_reads_slice_content (test_qnxpy.ResourceManager.test_partial_reads_slice_content) ... ok
+test_partial_write_ack (test_qnxpy.ResourceManager.test_partial_write_ack) ... ok
+test_relative_path_rejected (test_qnxpy.ResourceManager.test_relative_path_rejected) ... ok
+test_unanswered_request_fails_with_eio (test_qnxpy.ResourceManager.test_unanswered_request_fails_with_eio) ... ok
+test_write_delivers_data (test_qnxpy.ResourceManager.test_write_delivers_data) ... ok
+test_c_client_and_pulse (test_micropython.MicroPythonInterop.test_c_client_and_pulse) ... ok
+test_cpython_client_to_micropython_server (test_micropython.MicroPythonInterop.test_cpython_client_to_micropython_server) ... ok
+test_micropython_client_to_cpython_server (test_micropython.MicroPythonInterop.test_micropython_client_to_cpython_server) ... ok
+test_platform (test_micropython.MicroPythonInterop.test_platform) ... ok
+test_sensor_example (test_micropython.MicroPythonInterop.test_sensor_example) ... /data/var/tmp/qnxpy/test_micropython.py:55: ResourceWarning: unclosed file <_io.TextIOWrapper name='/dev/sensor' mode='r' encoding='UTF-8'>
+test_unanswered_message_gets_eio (test_micropython.MicroPythonInterop.test_unanswered_message_gets_eio) ... ok
+Ran 31 tests in 2.838s
+OK

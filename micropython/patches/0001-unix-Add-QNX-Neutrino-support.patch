@@ -1,0 +1,86 @@
+From 04431ec569450bd9866c28b3268e869ee806e246 Mon Sep 17 00:00:00 2001
+From: benji282007 <benjaminchacko28@gmail.com>
+Date: Tue, 15 Dec 2026 07:43:39 +0400
+Subject: [PATCH 1/2] unix: Add QNX Neutrino support.
+
+Recognise __QNX__ for sys.platform ("qnx"), don't assume dirent.d_type
+exists on QNX, and add a "qnx" variant that disables the POSIX poll
+fast-path (QNX's POLL* values differ) and features that need libraries
+not shipped on QNX targets (ffi, ssl, btree, fat/lfs).
+---
+ ports/unix/mpconfigport.h                  |  6 ++++--
+ ports/unix/variants/qnx/mpconfigvariant.h  | 11 +++++++++++
+ ports/unix/variants/qnx/mpconfigvariant.mk | 19 +++++++++++++++++++
+ 3 files changed, 34 insertions(+), 2 deletions(-)
+ create mode 100644 ports/unix/variants/qnx/mpconfigvariant.h
+ create mode 100644 ports/unix/variants/qnx/mpconfigvariant.mk
+
+diff --git a/ports/unix/mpconfigport.h b/ports/unix/mpconfigport.h
+index 9b66d86..0aa8b24 100644
+--- a/ports/unix/mpconfigport.h
++++ b/ports/unix/mpconfigport.h
+@@ -47,6 +47,8 @@
+     #define MICROPY_PY_SYS_PLATFORM  "darwin"
+ #elif defined(__FreeBSD__)
+     #define MICROPY_PY_SYS_PLATFORM  "freebsd"
++#elif defined(__QNX__)
++    #define MICROPY_PY_SYS_PLATFORM  "qnx"
+ #else
+     #define MICROPY_PY_SYS_PLATFORM  "linux"
+ #endif
+@@ -216,8 +218,8 @@ static inline unsigned long mp_random_seed_init(void) {
+ // of the fields [in struct dirent] not defined in POSIX.1 by testing whether
+ // the macros [...], _DIRENT_HAVE_D_TYPE are defined."
+ // Other libc's don't define it, but proactively assume that dirent->d_type
+-// is available on a modern *nix system.
+-#ifndef _DIRENT_HAVE_D_TYPE
++// is available on a modern *nix system (QNX's struct dirent has no d_type).
++#if !defined(_DIRENT_HAVE_D_TYPE) && !defined(__QNX__)
+ #define _DIRENT_HAVE_D_TYPE (1)
+ #endif
+ // This macro is not provided by glibc but we need it so ports that don't have
+diff --git a/ports/unix/variants/qnx/mpconfigvariant.h b/ports/unix/variants/qnx/mpconfigvariant.h
+new file mode 100644
+index 0000000..5cd6c04
+--- /dev/null
++++ b/ports/unix/variants/qnx/mpconfigvariant.h
+@@ -0,0 +1,11 @@
++/*
++ * MicroPython unix port, QNX Neutrino (SDP 8.0) variant.
++ * Standard feature set; QNX's poll() bit values differ from Linux, so the
++ * POSIX poll fast-path in extmod/modselect.c is disabled.
++ */
++#define MICROPY_CONFIG_ROM_LEVEL (MICROPY_CONFIG_ROM_LEVEL_EXTRA_FEATURES)
++
++#include "../mpconfigvariant_common.h"
++
++#undef MICROPY_PY_SELECT_POSIX_OPTIMISATIONS
++#define MICROPY_PY_SELECT_POSIX_OPTIMISATIONS (0)
+diff --git a/ports/unix/variants/qnx/mpconfigvariant.mk b/ports/unix/variants/qnx/mpconfigvariant.mk
+new file mode 100644
+index 0000000..899f095
+--- /dev/null
++++ b/ports/unix/variants/qnx/mpconfigvariant.mk
+@@ -0,0 +1,19 @@
++# MicroPython unix port, QNX Neutrino (SDP 8.0) variant.
++# Build (with qnxsdp-env.sh sourced):
++#   make VARIANT=qnx QNX_ARCH=x86_64      (or QNX_ARCH=aarch64le)
++QNX_ARCH ?= x86_64
++FROZEN_MANIFEST ?= $(VARIANT_DIR)/../standard/manifest.py
++PROG ?= micropython
++BUILD ?= build-qnx-$(QNX_ARCH)
++
++# Features that need libraries the QNX target does not ship by default.
++MICROPY_PY_FFI = 0
++MICROPY_PY_SSL = 0
++MICROPY_PY_BTREE = 0
++MICROPY_VFS_FAT = 0
++MICROPY_VFS_LFS1 = 0
++MICROPY_VFS_LFS2 = 0
++
++# pthreads are in libc on QNX; sockets are in libsocket.
++override LIBPTHREAD =
++LDFLAGS_EXTRA += -lsocket -lm
+-- 
+2.53.0
+

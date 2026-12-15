@@ -1,20 +1,25 @@
 """A fake temperature sensor at /dev/sensor, in plain Python.
 
-    cat /dev/sensor          -> "21.50\n"
-    echo 30 > /dev/sensor    -> sets the target; the reading drifts toward it
+    cat /dev/sensor          -> "21.50"
+    echo 30 > /dev/sensor    -> new target; the reading drifts toward it
+
+Runs unchanged on CPython (qnxpy) and MicroPython (qnx).
 """
-import qnxpy
+try:
+    import qnxpy as qnx          # CPython 3.13 shipped with QNX SDP 8.0
+except ImportError:
+    import qnx                   # MicroPython built with the qnx module
 
 temp, target = 21.5, 21.5
 
-for req in qnxpy.ResMgr("/dev/sensor"):
+for req in qnx.ResMgr("/dev/sensor"):
     if req.kind == "read":
-        if req.offset == 0:                    # new read, not cat's EOF probe
-            temp += (target - temp) * 0.5      # drift toward the target
-        req.reply(f"{temp:.2f}\n")
+        if req.offset == 0:                  # a new read, not cat's EOF probe
+            temp += (target - temp) * 0.5    # drift toward the target
+        req.reply("%.2f\n" % temp)
     elif req.kind == "write":
         try:
             target = float(req.text)
-            req.reply()                        # acknowledge all bytes
+            req.reply()                      # accept all bytes
         except ValueError:
-            req.error(22)                      # EINVAL -> "write: Invalid argument"
+            req.error(22)                    # EINVAL: "write: Invalid argument"
