@@ -84,6 +84,8 @@ behaves the same (counted by [tools/loc.py](tools/loc.py): no blanks or comments
 
 ## Architecture
 
+![How a read() reaches Python: the C core parks the request (_RESMGR_NOREPLY), the client stays REPLY-blocked, Python replies](docs/img/deferred-reply.png)
+
 ```mermaid
 flowchart LR
   subgraph clients["Unmodified clients"]

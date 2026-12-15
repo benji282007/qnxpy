@@ -53,7 +53,7 @@ step "9. HIL test: mock the sensor and the devctl-driven heater in Python, test 
 run "python3 -m unittest -v test_thermostat 2>&1 | tail -9"
 
 step "10. AI: an MCP server on the target lets an assistant mock hardware and test the C program"
-run "python3 mcp_session.py -- python3 qnx_mcp.py --allow-write --allow-exec < thermostat.calls | grep -E '^# (BUG|is 0)|qnx_mock_set|exit_code' | cut -c1-110"
+run "python3 mcp_session.py -- python3 qnx_mcp.py --allow-write --allow-exec < thermostat.calls | grep -E '^# (BUG|is 0)|qnx_mock_set|qnx_run|exit_code' | sed 's|/tmp/qnxpy/||g; s|, \"/dev/sensor\", \"/dev/heater\"||' | cut -c1-110"
 
 step "11. Numbers (QEMU/TCG emulation - compare rows, not absolutes)"
 run "python3 bench.py | grep -v '^{'"
