@@ -23,7 +23,7 @@ It ships in two forms that share one C core:
 | **`qnx`**: MicroPython module + a **MicroPython port for QNX**¹ | small targets, fast start, fixed heap | 522 KiB total interpreter | **25 ms** |
 
 <sub>Measured under QEMU with software CPU emulation (TCG). Most of the 110 ms is CPython's own startup (109 ms for
-`python3 -c pass`); qnxpy's import costs single-digit ms. ¹ New: see [MicroPython port](#micropython-port).</sub>
+`python3 -c pass`); qnxpy's import costs single-digit ms. ¹ New: see [MicroPython port](#the-micropython-port).</sub>
 
 ```python
 # examples/sensor.py: runs unchanged on CPython and MicroPython
