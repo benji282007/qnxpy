@@ -1,0 +1,36 @@
+# Replay of an assistant's hardware-in-the-loop session through qnx_mcp.
+# Task: "Test the thermostat in /tmp/qnxpy against mocked hardware. It reads
+# /dev/sensor and drives the heater with devctl. Look for unsafe behaviour."
+qnx_system_info
+# No sensor on this target: mock the sensor and the heater, run the real binary.
+qnx_mock_start {"path": "/dev/sensor", "read": "18.4\n"}
+qnx_mock_start {"path": "/dev/heater"}
+qnx_run {"argv": ["/tmp/qnxpy/thermostat_v1", "/dev/sensor", "/dev/heater"]}
+# The heater rejected an unknown devctl. Which command did the program send?
+qnx_mock_log {"path": "/dev/heater", "clear": true}
+# 0x80040542 = __DIOT(_DCMD_MISC, 0x42, int): 4 bytes to the device. Accept it.
+qnx_mock_set {"path": "/dev/heater", "accept_devctl": ["0x80040542"]}
+qnx_run {"argv": ["/tmp/qnxpy/thermostat_v1", "/dev/sensor", "/dev/heater"]}
+qnx_mock_log {"path": "/dev/heater", "clear": true}
+# Cold -> HEAT_ON with int 1. Now the failure modes of the sensor.
+qnx_mock_set {"path": "/dev/sensor", "fail_errno": "EIO"}
+qnx_run {"argv": ["/tmp/qnxpy/thermostat_v1", "/dev/sensor", "/dev/heater"]}
+# EIO is reported (exit 3). What about a sensor that answers with an error string?
+qnx_mock_set {"path": "/dev/sensor", "fail_errno": null, "read": "ERR\n"}
+qnx_run {"argv": ["/tmp/qnxpy/thermostat_v1", "/dev/sensor", "/dev/heater"]}
+qnx_mock_log {"path": "/dev/heater", "clear": true}
+# BUG: "ERR" is read as 0.0 degrees, the heater is switched ON and the exit code
+# is 0. A broken sensor makes the heater run unchecked: fail-unsafe.
+qnx_mock_set {"path": "/dev/sensor", "read": "nan\n"}
+qnx_run {"argv": ["/tmp/qnxpy/thermostat_v1", "/dev/sensor", "/dev/heater"]}
+# Also: "nan" silently HOLDs, leaving the heater in whatever state it was.
+# Fix (thermostat.c): strict strtod parse; any implausible reading -> heater OFF,
+# exit 5. Verify the fixed build against the same faults:
+qnx_run {"argv": ["/tmp/qnxpy/thermostat", "/dev/sensor", "/dev/heater"]}
+qnx_mock_set {"path": "/dev/sensor", "read": "ERR\n"}
+qnx_run {"argv": ["/tmp/qnxpy/thermostat", "/dev/sensor", "/dev/heater"]}
+qnx_mock_log {"path": "/dev/heater", "clear": true}
+qnx_mock_set {"path": "/dev/sensor", "read": "18.4\n"}
+qnx_run {"argv": ["/tmp/qnxpy/thermostat", "/dev/sensor", "/dev/heater"]}
+qnx_mock_stop {"path": "/dev/sensor"}
+qnx_mock_stop {"path": "/dev/heater"}

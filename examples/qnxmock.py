@@ -55,10 +55,10 @@ class MockDevice:
             req.reply()
         elif req.kind == "devctl":
             self.devctls.append((req.dcmd, req.data))
-            h = self.devctl.get(req.dcmd)
-            if h is None:
+            if req.dcmd not in self.devctl:
                 req.error(25)               # ENOTTY: "Inappropriate I/O control operation"
                 return
+            h = self.devctl[req.dcmd]
             out = h(req.data) if callable(h) else h
             if out is None:
                 req.reply()

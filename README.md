@@ -2,7 +2,7 @@
 
 **Write a QNX device in 20 lines of Python, and existing C programs can't tell the difference.**
 
-[Codelab](docs/codelab.md) · [Results](docs/results) · [MicroPython port](ports/micropython) · [API](#api) · [Limitations](#limitations)
+[Codelab](docs/codelab.md) · [AI assistants (MCP)](mcp) · [Results](docs/results) · [MicroPython port](ports/micropython) · [API](#api) · [Limitations](#limitations)
 
 ![A qnxpy session on QNX 8.0: cat reads a Python device, errors propagate, cat is REPLY-blocked on Python, HIL tests pass, kill -9 removes the path](docs/img/session.svg)
 
@@ -157,7 +157,7 @@ client and server share one process, so it isn't comparable.)
 
 **Tests, all run on the QNX target:**
 
-All 47 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run verbatim
+All 58 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run verbatim
 ([transcript](docs/results/codelab-walkthrough-x86_64.txt)).
 
 - `tests/test_qnxpy.py`, **33**:
@@ -172,11 +172,35 @@ All 47 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run 
   - `devctl` in both directions (and off by default), `wait(timeout)`
 - `tests/test_micropython.py`, **9**: CPython, C and MicroPython talking to each other in every
   direction, `devctl` into MicroPython, and GC while a client thread is blocked (below).
-- `examples/test_thermostat.py`, **5**: an unmodified C program tested against a mocked sensor
-  and a mocked `devctl`-controlled heater, including failures of each.
+- `examples/test_thermostat.py`, **7**: an unmodified C program tested against a mocked sensor
+  and a mocked `devctl`-controlled heater, including failures of each, plus regression tests for
+  the bug an AI assistant found (below).
+- `tests/test_mcp.py`, **9**: the MCP server driven over stdio like a real client.
 - **MicroPython's own upstream test-suite on QNX: 937/938 test files**
   (28,397 test cases; 126 skipped for optional features that aren't built). The one failure is
   covered under [Limitations](#limitations).
+
+## AI assistants on a live QNX target (MCP)
+
+[`mcp/qnx_mcp.py`](mcp) is a Model Context Protocol server built on qnxpy. It runs **on the
+target** and is reached over `ssh`, so Claude, Cursor or any MCP client can list devices, read
+them, send `devctl`s and messages, see who is REPLY-blocked on whom, **mock hardware**, and run
+the program under test. It is read-only unless started with `--allow-write` / `--allow-exec`.
+It needs no API keys and no dependencies.
+
+Given only *"test the thermostat against mocked hardware, look for unsafe behaviour"*, an
+assistant using it found a real bug in `thermostat_v1` ([session](docs/results/mcp-session-x86_64.txt)).
+A sensor answering `ERR` was read as 0.0 °C, so the heater turned **on** and the program
+reported success. The fixed `thermostat.c` fails safe (heater off, exit 5), and both builds
+have regression tests.
+
+```
+>>> qnx_mock_set {"path": "/dev/sensor", "fail_errno": null, "read": "ERR\n"}
+>>> qnx_run {"argv": ["/tmp/qnxpy/thermostat_v1", "/dev/sensor", "/dev/heater"]}
+<<< {"exit_code": 0, "stdout": "0.0 HEAT_ON\n", "stderr": ""}
+>>> qnx_mock_log {"path": "/dev/heater", "clear": true}
+<<< {"devctls": [{"dcmd": "0x80040542", "direction": "to device", "size": 4, "class": 5, "cmd": 66, "data_hex": "01000000"}], ...}
+```
 
 ## The MicroPython port
 
@@ -236,8 +260,8 @@ In a second terminal, copy the files over and run the tests on the target:
 
 ```bash
 ssh -p 2222 root@localhost mkdir -p /tmp/qnxpy
-scp -P 2222 build/x86_64/* examples/* tests/*.py tools/bench.py tools/loc.py demo.sh root@localhost:/tmp/qnxpy/
-ssh -p 2222 root@localhost 'cd /tmp/qnxpy && PYTHONPATH=. python3 -m unittest -v test_qnxpy test_micropython test_thermostat'
+scp -P 2222 build/x86_64/* examples/* tests/*.py mcp/*.py mcp/sessions/* tools/bench.py tools/loc.py demo.sh root@localhost:/tmp/qnxpy/
+ssh -p 2222 root@localhost 'cd /tmp/qnxpy && PYTHONPATH=. python3 -m unittest -v test_qnxpy test_micropython test_thermostat test_mcp'
 ssh -p 2222 root@localhost 'cd /tmp/qnxpy && PYTHONPATH=. python3 bench.py'
 ```
 
@@ -340,6 +364,7 @@ micropython/qnx/       MicroPython user C module: module `qnx`
 ports/micropython/     qnx-ports build-files recipe + the QNX patches for upstream MicroPython
 examples/              sensor.py, echo_server.py (both interpreters), sensor_c.c (same sensor in C),
                        qnxmsg.c (plain C client), thermostat.c + test_thermostat.py + qnxmock.py (HIL)
+mcp/                   qnx_mcp.py (MCP server for AI assistants), mcp_session.py (replay client)
 tools/                 qnxbench.c + bench.py, loc.py, vm.sh / run-qemu.sh (VM helpers)
 tests/                 on-target tests (unittest; pytest isn't on the image)
 docs/                  codelab, recorded results

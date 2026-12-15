@@ -22,6 +22,7 @@ unmodified C program will be tested against it, which is hardware-in-the-loop te
 - raw `MsgSend` and **pulses** between C and Python
 - what QNX does when a server crashes
 - running the same code on CPython and MicroPython
+- letting an AI assistant test the target safely through MCP
 
 **What you'll need:**
 
@@ -85,7 +86,7 @@ Under software emulation (TCG), boot takes about 10–60 seconds. Wait for the `
 ```bash
 cd ~/qnxpy
 ssh -p 2222 root@localhost mkdir -p /tmp/qnxpy
-scp -P 2222 build/x86_64/* examples/* tools/loc.py tools/bench.py root@localhost:/tmp/qnxpy/
+scp -P 2222 build/x86_64/* examples/* mcp/*.py mcp/sessions/* tools/loc.py tools/bench.py root@localhost:/tmp/qnxpy/
 ssh -p 2222 root@localhost
 ```
 
@@ -383,9 +384,11 @@ class ThermostatTest(unittest.TestCase):
 # python3 -m unittest -v test_thermostat
 test_cold_turns_heat_on (test_thermostat.ThermostatTest.test_cold_turns_heat_on) ... ok
 test_comfortable_holds (test_thermostat.ThermostatTest.test_comfortable_holds) ... ok
+test_garbage_reading_is_fail_safe (test_thermostat.ThermostatTest.test_garbage_reading_is_fail_safe) ... ok
 test_heater_failure_is_reported (test_thermostat.ThermostatTest.test_heater_failure_is_reported) ... ok
 test_hot_turns_heat_off (test_thermostat.ThermostatTest.test_hot_turns_heat_off) ... ok
 test_sensor_failure_is_reported (test_thermostat.ThermostatTest.test_sensor_failure_is_reported) ... ok
+test_v1_turned_the_heater_on_for_garbage (test_thermostat.ThermostatTest.test_v1_turned_the_heater_on_for_garbage) ... ok
 ```
 
 The C binary was not modified, recompiled or linked against anything. It just opened two paths.
@@ -398,6 +401,46 @@ The C binary was not modified, recompiled or linked against anything. It just op
 
 ✅ **Checkpoint:** a C program was tested against two Python devices, including failure cases.
 
+## 7. Let an AI assistant test the target (5 min)
+
+The two `_v1`/fail-safe tests above exist because an AI assistant found a bug. `qnx_mcp.py` is
+a [Model Context Protocol](https://modelcontextprotocol.io) server built on qnxpy: it gives an
+assistant tools to read devices, send `devctl`s, see blocking states, **create mock devices**
+and run programs, all on the live target. First replay the assistant's session without an
+assistant. `mcp_session.py` is a tiny MCP client that sends the tool calls listed in
+`thermostat.calls`, exactly as Claude or Cursor would:
+
+```console
+# python3 mcp_session.py -- python3 qnx_mcp.py --allow-write --allow-exec < thermostat.calls | less
+connected to qnx-mcp 0.1.0, 14 tools: qnx_system_info, qnx_list_devices, qnx_read, ...
+...
+>>> qnx_mock_set {"path": "/dev/sensor", "fail_errno": null, "read": "ERR\n"}
+<<< {"path": "/dev/sensor", "read": "ERR\n", "fail": null}
+>>> qnx_run {"argv": ["/tmp/qnxpy/thermostat_v1", "/dev/sensor", "/dev/heater"]}
+<<< {"exit_code": 0, "stdout": "0.0 HEAT_ON\n", "stderr": ""}
+```
+
+`thermostat_v1` parsed the reading with `atof()`, so a sensor reporting `ERR` became 0.0 °C,
+and the heater was switched **on** while the program reported success. Look at `thermostat.c`
+for the fix (strict `strtod`, implausible values fail safe) and at the end of the session for
+its verification.
+
+Now connect a real assistant. On your workstation, add this to your MCP client's config
+(`claude_desktop_config.json` for Claude Desktop, `.mcp.json` for Claude Code,
+`.cursor/mcp.json` for Cursor):
+
+```json
+{ "mcpServers": { "qnx": { "command": "ssh", "args": ["-p", "2222", "root@localhost",
+  "cd /tmp/qnxpy && PYTHONPATH=. python3 qnx_mcp.py --allow-write --allow-exec"] } } }
+```
+
+and ask: *"Mock /dev/sensor and /dev/heater, run /tmp/qnxpy/thermostat_v1 against them, and
+look for readings that make it unsafe."* Without the flags the server is read-only. Try
+*"Which processes are REPLY-blocked right now, and on whom?"* while `cat /dev/slow` from
+step 1 is waiting.
+
+✅ **Checkpoint:** an assistant inspected and tested a live QNX system through message passing.
+
 ## 🎉 Congratulations
 
 You wrote QNX resource managers and message-passing servers in Python, and you saw the five
@@ -408,6 +451,8 @@ ideas that make QNX tick:
 3. **SEND / RECEIVE / REPLY** blocking states, visible in `pidin`.
 4. **Pulses** for non-blocking notifications.
 5. **Crash containment:** a dead server's path vanishes, and its clients are released.
+
+And you gave an AI assistant safe, scoped access to all of it.
 
 ### Troubleshooting
 

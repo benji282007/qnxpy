@@ -17,13 +17,16 @@ class ThermostatTest(unittest.TestCase):
     def setUp(self):
         self.sensor = MockDevice("/dev/mock-sensor", read="20.0\n")
         self.heater = MockDevice("/dev/mock-heater")
-        self.heater.devctl[DCMD_HEATER_SET] = None          # accept the command
+        self.heater.devctl[DCMD_HEATER_SET] = None          # accept the command, reply with no data
         self.addCleanup(self.sensor.close)
         self.addCleanup(self.heater.close)
 
-    def run_thermostat(self):
-        return subprocess.run([THERMOSTAT, self.sensor.path, self.heater.path],
-                              capture_output=True, text=True, timeout=5)
+    def run_thermostat(self, rc=0, binary=THERMOSTAT):
+        r = subprocess.run([binary, self.sensor.path, self.heater.path],
+                           capture_output=True, text=True, timeout=5)
+        if rc is not None:
+            self.assertEqual(r.returncode, rc, r.stderr)
+        return r
 
     def heater_commands(self):
         return [struct.unpack("i", d)[0] for c, d in self.heater.devctls if c == DCMD_HEATER_SET]
@@ -44,16 +47,31 @@ class ThermostatTest(unittest.TestCase):
 
     def test_sensor_failure_is_reported(self):
         self.sensor.fail = errno.EIO
-        r = self.run_thermostat()
-        self.assertEqual(r.returncode, 3)
+        r = self.run_thermostat(rc=3)
         self.assertIn("Input/output error", r.stderr)
 
     def test_heater_failure_is_reported(self):
         self.sensor.read = "10.0\n"
         self.heater.fail = errno.EBUSY
-        r = self.run_thermostat()
-        self.assertEqual(r.returncode, 4)
+        r = self.run_thermostat(rc=4)
         self.assertIn("heater:", r.stderr)
+
+    # Regression tests for the bug the AI session found (see thermostat.c).
+    def test_garbage_reading_is_fail_safe(self):
+        for reading in ("ERR\n", "\n", "nan\n", "inf\n", "21.5C\n", "999\n"):
+            with self.subTest(reading=reading):
+                self.heater.devctls.clear()
+                self.sensor.read = reading
+                r = self.run_thermostat(rc=5)
+                self.assertEqual(r.stdout.strip(), "FAULT HEAT_OFF")
+                self.assertIn("sensor fault", r.stderr)
+                self.assertEqual(self.heater_commands(), [0])
+
+    def test_v1_turned_the_heater_on_for_garbage(self):
+        self.sensor.read = "ERR\n"
+        r = self.run_thermostat(binary=THERMOSTAT + "_v1")
+        self.assertEqual(r.stdout.strip(), "0.0 HEAT_ON")
+        self.assertEqual(self.heater_commands(), [1])
 
 
 if __name__ == "__main__":

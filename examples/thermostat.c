@@ -5,12 +5,20 @@
  *
  *   thermostat [sensor [heater]]
  *     prints HEAT_ON below 19.0, HEAT_OFF above 21.0, else HOLD; if a heater
- *     device is given, also switches it with DCMD_HEATER_SET (exit 4 on error)
+ *     device is given, also switches it with DCMD_HEATER_SET (exit 4 on error).
+ *     A reading that is not a plausible number is a sensor fault: the heater
+ *     is switched OFF (fail-safe) and the exit code is 5.
+ *
+ * Built twice by build.sh: `thermostat`, and `thermostat_v1` (-DTHERMOSTAT_V1),
+ * the first release, kept as a test target. v1 parsed with atof(), so a sensor
+ * answering "ERR" read as 0.0 degrees and turned the heater ON. An AI assistant
+ * found that through the qnx_mcp tools; see docs/results/mcp-session-x86_64.txt.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
 #include <devctl.h>
 #include <errno.h>
+#include <math.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,9 +38,25 @@ int main(int argc, char **argv)
     close(fd);
     if (n <= 0) { fprintf(stderr, "read %s: %s\n", dev, n ? strerror(errno) : "empty"); return 3; }
     buf[n] = '\0';
+#ifdef THERMOSTAT_V1
     double t = atof(buf);
-    const char *action = t < 19.0 ? "HEAT_ON" : t > 21.0 ? "HEAT_OFF" : "HOLD";
-    printf("%.1f %s\n", t, action);
+    int fault = 0;
+#else
+    char *end;
+    errno = 0;
+    double t = strtod(buf, &end);
+    int fault = end == buf || errno != 0 || !isfinite(t) || t < -60.0 || t > 150.0;
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') end++;
+    fault |= *end != '\0';                /* trailing junk, e.g. "21.5C" */
+#endif
+    const char *action = fault ? "HEAT_OFF" : t < 19.0 ? "HEAT_ON" : t > 21.0 ? "HEAT_OFF" : "HOLD";
+    if (fault) {
+        buf[strcspn(buf, "\r\n")] = '\0';
+        fprintf(stderr, "sensor fault: bad reading \"%s\", heater off\n", buf);
+        printf("FAULT %s\n", action);
+    } else {
+        printf("%.1f %s\n", t, action);
+    }
 
     if (argc > 2 && strcmp(action, "HOLD") != 0) {
         int hfd = open(argv[2], O_RDWR);
@@ -42,5 +66,5 @@ int main(int argc, char **argv)
         close(hfd);
         if (rc != EOK) { fprintf(stderr, "heater: %s\n", strerror(rc)); return 4; }
     }
-    return 0;
+    return fault ? 5 : 0;
 }

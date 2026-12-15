@@ -52,9 +52,12 @@ kill $MP; sleep 0.3
 step "9. HIL test: mock the sensor and the devctl-driven heater in Python, test the real C thermostat"
 run "python3 -m unittest -v test_thermostat 2>&1 | tail -9"
 
-step "10. Numbers (QEMU/TCG emulation - compare rows, not absolutes)"
+step "10. AI: an MCP server on the target lets an assistant mock hardware and test the C program"
+run "python3 mcp_session.py -- python3 qnx_mcp.py --allow-write --allow-exec < thermostat.calls | grep -E '^# (BUG|is 0)|qnx_mock_set|exit_code' | cut -c1-110"
+
+step "11. Numbers (QEMU/TCG emulation - compare rows, not absolutes)"
 run "python3 bench.py | grep -v '^{'"
 
-step "11. Test suites on target"
-run "python3 -m unittest test_qnxpy test_micropython test_thermostat 2>&1 | tail -3"
+step "12. Test suites on target"
+run "python3 -m unittest test_qnxpy test_micropython test_thermostat test_mcp 2>&1 | tail -3"
 printf '\n\033[1;32mqnxpy - github.com/benji282007/qnxpy\033[0m\n'
