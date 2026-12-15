@@ -47,6 +47,7 @@ test_heater_failure_is_reported (test_thermostat.ThermostatTest.test_heater_fail
 test_hot_turns_heat_off (test_thermostat.ThermostatTest.test_hot_turns_heat_off) ... ok
 test_sensor_failure_is_reported (test_thermostat.ThermostatTest.test_sensor_failure_is_reported) ... ok
 test_v1_turned_the_heater_on_for_garbage (test_thermostat.ThermostatTest.test_v1_turned_the_heater_on_for_garbage) ... ok
+test_bad_mock_arguments_leave_nothing_behind (test_mcp.McpHardwareInTheLoop.test_bad_mock_arguments_leave_nothing_behind) ... ok
 test_refuses_to_shadow_real_device (test_mcp.McpHardwareInTheLoop.test_refuses_to_shadow_real_device) ... ok
 test_send_to_named_service (test_mcp.McpHardwareInTheLoop.test_send_to_named_service) ... ok
 test_stuck_server_is_diagnosed (test_mcp.McpHardwareInTheLoop.test_stuck_server_is_diagnosed) ... ok
@@ -59,6 +60,6 @@ test_system_info_and_devices (test_mcp.McpProtocol.test_system_info_and_devices)
 test_unknown_method_and_tool (test_mcp.McpProtocol.test_unknown_method_and_tool) ... ok
 
 ----------------------------------------------------------------------
-Ran 59 tests in 19.314s
+Ran 60 tests in 28.479s
 
 OK

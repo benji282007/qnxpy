@@ -64,13 +64,13 @@ tool calls an assistant makes to test it as a black box, and
 [`docs/results/mcp-session-x86_64.txt`](../docs/results/mcp-session-x86_64.txt) is its output on
 QEMU (only the server's own pid is replaced by a placeholder):
 
-1. It mocked `/dev/sensor` and `/dev/heater` and ran the binary. The heater rejected an
-   unknown command, so it read the mock's log, decoded `0x80040542` as
-   `__DIOT(_DCMD_MISC, 0x42, int)` and made the mock accept it.
-2. It walked the normal branches (cold, warm, hot) and checked the `int` sent each time.
-3. It injected faults. `EIO` was reported correctly (exit 3), but a sensor that answers `ERR`
-   was read as **0.0 °C**: the heater was switched **ON**, and the exit code was 0. A broken
-   sensor made the heater run unchecked. `nan` silently held the last heater state.
+1. The session mocks `/dev/sensor` and `/dev/heater` and runs the binary. The heater rejects an
+   unknown command, so it reads the mock's log, decodes `0x80040542` as
+   `__DIOT(_DCMD_MISC, 0x42, int)` and makes the mock accept it.
+2. It walks the normal branches (cold, warm, hot) and checks the `int` sent each time.
+3. It injects faults. `EIO` is reported correctly (exit 3), but a sensor that answers `ERR`
+   is read as **0.0 °C**: the heater is switched **ON**, and the exit code is 0. A broken
+   sensor makes the heater run unchecked. `nan` silently holds the last heater state.
 
 The fix (`examples/thermostat.c`) parses strictly and treats any implausible reading as a
 fault: heater **off**, exit 5. Regression tests in `examples/test_thermostat.py` cover both
@@ -78,8 +78,8 @@ builds, and the end of the same session verifies the fixed binary.
 
 **Why is it hung?** Read-only, with a client stuck on a server that never answers
 ([output](../docs/results/mcp-blocked-on-x86_64.txt)), `qnx_blocked_on` reports:
-*"cat (132104214) sent a message that python3 (132091925) received but has not answered yet"*
-and *"python3 (132091925) is in NANOSLEEP"*.
+*"cat (134467606) sent a message that python3 (134455317) received but has not answered yet"*
+and *"python3 (134455317) is busy (NANOSLEEP), not receiving: the handler for that request has not replied"*.
 
 ## Tools
 
@@ -97,6 +97,6 @@ and *"python3 (132091925) is in NANOSLEEP"*.
 | `qnx_mock_log` | (`clear` needs `--allow-write`) | what a program wrote and sent to a mock, and whether the mock is alive |
 | `qnx_run` | `--allow-exec` | run a program, capture exit code and output |
 
-Tests: `tests/test_mcp.py` (10) drives the server over stdio exactly like a client, including a
+Tests: `tests/test_mcp.py` (11) drives the server over stdio exactly like a client, including a
 deliberately stuck resource manager that `qnx_read` must time out on and `qnx_blocked_on` must
 name.

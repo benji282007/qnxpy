@@ -120,8 +120,20 @@ class McpHardwareInTheLoop(unittest.TestCase):
         self.assertFalse(os.path.exists("/dev/mcp-sensor"))
 
     def test_refuses_to_shadow_real_device(self):
-        r, text = self.c.call("qnx_mock_start", path="/dev/null")
+        for p in ("/dev/null", "/dev/null/", "/dev/../tmp/x", "/dev/"):
+            r, text = self.c.call("qnx_mock_start", path=p)
+            self.assertTrue(r["isError"], p)
+
+    def test_bad_mock_arguments_leave_nothing_behind(self):
+        for bad in (["zz"], "0x80040542", [None]):
+            r, _ = self.c.call("qnx_mock_start", path="/dev/mcp-bad", accept_devctl=bad)
+            self.assertTrue(r["isError"], bad)
+        self.assertNotIn("mcp-bad", os.listdir("/dev"))
+        r, _ = self.c.call("qnx_mock_start", path="/dev/mcp-bad")
+        self.assertFalse(r["isError"])
+        r, _ = self.c.call("qnx_pulse", name="x", code=-1)
         self.assertTrue(r["isError"])
+        self.c.call("qnx_mock_stop", path="/dev/mcp-bad")
 
     def test_stuck_server_is_diagnosed(self):
         # A resource manager that never answers reads: the tool must time out
@@ -150,6 +162,11 @@ class McpHardwareInTheLoop(unittest.TestCase):
         # the listing still works with a stuck server in /dev
         _, devs = self.c.call("qnx_list_devices")
         self.assertIn("mcp-stuck", [d["name"] for d in devs["entries"]])
+        # ...and listing the stuck server itself times out instead of hanging
+        r, text = self.c.call("qnx_list_devices", dir="/dev/mcp-stuck")
+        self.assertTrue(r["isError"])
+        r, text = self.c.call("qnx_mock_start", path="/dev/mcp-stuck/x")
+        self.assertTrue(r["isError"])
         # a program stuck on it times out instead of hanging the session
         r, text = self.c.call("qnx_run", argv=["cat", "/dev/mcp-stuck"], timeout=1)
         self.assertTrue(r["isError"])

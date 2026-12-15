@@ -45,8 +45,12 @@ class MockDevice:
                         self._handle(req)
                     except Exception as e:  # a bad handler must not kill the device
                         self.handler_errors.append(e)
-                        if req.pending:
-                            req.error(5)    # EIO
+                        del self.handler_errors[:-50]
+                        try:
+                            if req.pending:
+                                req.error(5)    # EIO
+                        except Exception:
+                            pass
         except BaseException as e:          # surfaced by close()
             self._error = e
 

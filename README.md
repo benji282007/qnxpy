@@ -157,7 +157,7 @@ client and server share one process, so it isn't comparable.)
 
 **Tests, all run on the QNX target:**
 
-All 59 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run verbatim
+All 60 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run verbatim
 ([transcript](docs/results/codelab-walkthrough-x86_64.txt)).
 
 - `tests/test_qnxpy.py`, **33**:
@@ -175,7 +175,7 @@ All 59 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run 
 - `examples/test_thermostat.py`, **7**: an unmodified C program tested against a mocked sensor
   and a mocked `devctl`-controlled heater, including failures of each, plus regression tests for
   the fail-unsafe bug in `thermostat_v1` (below).
-- `tests/test_mcp.py`, **10**: the MCP server driven over stdio like a real client.
+- `tests/test_mcp.py`, **11**: the MCP server driven over stdio like a real client.
 - **MicroPython's own upstream test-suite on QNX: 937/938 test files**
   (28,397 test cases; 126 skipped for optional features that aren't built). The one failure is
   covered under [Limitations](#limitations).
@@ -211,19 +211,19 @@ We found no earlier public MicroPython port for QNX. It's three small, upstreama
 [micropython/micropython](https://github.com/micropython/micropython)
 (commit in [UPSTREAM_COMMIT](ports/micropython/UPSTREAM_COMMIT)):
 
-1. `sys.platform == "qnx"`. QNX's `struct dirent` has no `d_type`, so the patch doesn't assume it.
-2. A `qnx` variant of the unix port:
+1. **`0001`, platform support:** `sys.platform == "qnx"`; QNX's `struct dirent` has no `d_type`,
+   so the patch doesn't assume it. It also adds a `qnx` variant of the unix port:
    - QNX's `POLL*` bit values differ from Linux's, so the POSIX poll fast-path is off.
    - Features that need libraries QNX doesn't ship are disabled: ffi, ssl, btree, fat/lfs.
    - pthreads live in libc, and `-lsocket` is added.
    - Ctrl-C is delivered synchronously (`MICROPY_ASYNC_KBD_INTR=0`): blocking kernel calls return
      `EINTR` and the exception is raised there, never by longjmp out of a signal handler.
-3. **A real portability bug fix.** MicroPython's unix `_thread` locks used `pthread_mutex`, relying on
+2. **`0002`, a real portability bug fix.** MicroPython's unix `_thread` locks used `pthread_mutex`, relying on
    Linux tolerating unlock from a non-owner thread. QNX mutexes are owner-checked: they fail with
    `EDEADLK`/`EPERM`, which broke `thread_lock5.py` and `thread_heap_lock.py`. On QNX, locks now
    use semaphores, which have no owner, just like Python locks. The Linux thread tests still pass
    (27/27, [output](docs/results/micropython-linux-thread-tests.txt)).
-4. **A GC deadlock fix for threads in blocking calls.** The unix port's GC scans other threads by
+3. **`0003`, a GC deadlock fix for threads in blocking calls.** The unix port's GC scans other threads by
    signalling them. A thread REPLY-blocked in `MsgSend` can't take that signal until its server
    replies, so a same-process server that collects garbage waits forever. New
    `mp_thread_unix_blocking_enter()/exit()` record a thread's registers and stack before a

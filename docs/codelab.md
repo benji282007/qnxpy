@@ -408,7 +408,7 @@ a [Model Context Protocol](https://modelcontextprotocol.io) server built on qnxp
 assistant tools to read devices, send `devctl`s, see blocking states, **create mock devices**
 and run programs, all on the live target. First replay a scripted session without an
 assistant. `mcp_session.py` is a tiny MCP client that sends the tool calls listed in
-`thermostat.calls`, exactly as Claude or Cursor would:
+`thermostat.calls`, the same calls an assistant would make:
 
 ```console
 # python3 mcp_session.py -- python3 qnx_mcp.py --allow-write --allow-exec < thermostat.calls | less
@@ -439,7 +439,8 @@ look for readings that make it unsafe."* Without the flags the server is read-on
 *"Which processes are REPLY-blocked right now, and on whom?"* while `cat /dev/slow` from
 step 1 is waiting.
 
-✅ **Checkpoint:** an assistant inspected and tested a live QNX system through message passing.
+✅ **Checkpoint:** you replayed an MCP test session against a live QNX system and, if you
+connected an assistant, let it explore the target itself.
 
 ## 🎉 Congratulations
 

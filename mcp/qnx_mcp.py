@@ -130,6 +130,8 @@ def _io_helper():
                 res = {"written": os.write(fd, bytes.fromhex(op["data"]))}
             finally:
                 os.close(fd)
+        elif kind == "listdir":
+            res = {"names": sorted(os.listdir(op["dir"]))}
         elif kind == "stat_dir":
             res = {"entries": []}
             for n in sorted(os.listdir(op["dir"])):
@@ -188,6 +190,15 @@ def _int_arg(v):
     return int(v)
 
 
+def _dcmd_list(v):
+    if not isinstance(v, list):
+        raise ToolError("accept_devctl must be a list of dcmds")
+    try:
+        return [_int_arg(k) & 0xFFFFFFFF for k in v]
+    except (TypeError, ValueError):
+        raise ToolError("accept_devctl entries must be integers or 0x strings")
+
+
 def _dcmd_info(dcmd):
     d = dcmd & 0xC0000000
     direction = {0: "none", 0x80000000: "to device", 0x40000000: "from device",
@@ -235,10 +246,10 @@ class QnxTools:
             entries = _isolated({"op": "stat_dir", "dir": d}, 5.0, "listing %s" % d)["entries"]
             note = None
         except ToolError as e:
-            try:
-                entries = [{"name": n, "kind": "?"} for n in sorted(os.listdir(d))]
-            except OSError as e2:
-                raise _oserror(e2, d)
+            # names only; that too goes through a helper, since `dir` could
+            # itself be served by the stuck server
+            names = _isolated({"op": "listdir", "dir": d}, 3.0, "listing %s" % d)["names"]
+            entries = [{"name": n, "kind": "?"} for n in names]
             note = "details unavailable: %s" % e
         for e in entries:
             e["mock"] = os.path.join(d, e["name"]) in self.mocks
@@ -300,8 +311,11 @@ class QnxTools:
             elif c.get("state") == "SEND":
                 explain.append("%s is waiting for %s to receive its message"
                                % (who(c["pid"]), who(c["waiting_for_pid"])))
+            elif "RECEIVE" in c["states"]:
+                explain.append("%s is idle, waiting for messages (RECEIVE)" % who(c["pid"]))
             else:
-                explain.append("%s (%d) is in %s" % (c["name"], c["pid"], "/".join(c["states"])))
+                explain.append("%s is busy (%s), not receiving: the handler for that request "
+                               "has not replied" % (who(c["pid"]), "/".join(c["states"])))
         return {"chain": chain, "explanation": explain}
 
     # -- write -------------------------------------------------------------
@@ -328,7 +342,8 @@ class QnxTools:
         self._need("allow_write", "devctl")
         path = args["path"]
         data = _bytes_arg(args) if dcmd & 0x80000000 else b""
-        size = int(_clamp(args.get("size"), 0, MAX_OUTPUT, 0))
+        default_size = (dcmd >> 16) & 0x3FFF if dcmd & 0x40000000 else 0
+        size = int(_clamp(args.get("size"), 0, MAX_OUTPUT, default_size))
         if len(data) > MAX_OUTPUT:
             raise ToolError("at most %d bytes of devctl data" % MAX_OUTPUT)
         mode = os.O_RDWR if dcmd & 0x80000000 else os.O_RDONLY
@@ -355,7 +370,10 @@ class QnxTools:
 
     def qnx_pulse(self, args):
         self._need("allow_write", "pulses")
-        _isolated({"op": "pulse", "name": args["name"], "code": int(args["code"]),
+        code = int(args["code"])
+        if not 0 <= code <= 127:           # negative codes are reserved for the kernel
+            raise ToolError("pulse code must be 0..127")
+        _isolated({"op": "pulse", "name": args["name"], "code": code,
                    "value": int(args.get("value", 0))}, IO_TIMEOUT, "pulse(%s)" % args["name"])
         return {"sent": True}
 
@@ -369,28 +387,26 @@ class QnxTools:
         self._need("allow_write", "mock devices")
         if MockDevice is None:
             raise ToolError("qnxmock.py is not installed next to qnx_mcp.py")
-        path = args["path"]
-        if not path.startswith("/dev/"):
-            raise ToolError("mock devices must live under /dev/")
+        path = str(args["path"])
+        # exactly /dev/<name>: no subdirectories, "..", or trailing slashes
+        if os.path.dirname(path) != "/dev" or os.path.normpath(path) != path or \
+                os.path.basename(path) in ("", ".", ".."):
+            raise ToolError("mock devices must be /dev/<name>")
         if path in self.mocks:
             raise ToolError("%s is already mocked" % path)
         read = args.get("read", "")
         if not isinstance(read, str):
             raise ToolError("read must be a string")
-        # listdir asks the path manager; stat() would message the device itself
-        d, base = os.path.split(path)
-        try:
-            exists = base in os.listdir(d)
-        except OSError:
-            exists = False
-        if exists:
+        dcmds = _dcmd_list(args.get("accept_devctl", []))   # validate before creating anything
+        # Listing /dev asks the process manager, never a device's own server.
+        if os.path.basename(path) in os.listdir("/dev"):
             raise ToolError("%s already exists: refusing to shadow a real device" % path)
         try:
             m = MockDevice(path, read=read)
         except OSError as e:
             raise _oserror(e, path)
-        for k in args.get("accept_devctl", []):
-            m.devctl[_int_arg(k) & 0xFFFFFFFF] = None
+        for k in dcmds:
+            m.devctl[k] = None
         self.mocks[path] = m
         return {"path": path, "read": m.read, "accept_devctl": ["0x%08x" % k for k in m.devctl]}
 
@@ -403,6 +419,8 @@ class QnxTools:
             m.read = args["read"]
         if "fail_errno" in args:
             e = args["fail_errno"]
+            if isinstance(e, bool):
+                raise ToolError("fail_errno must be an errno name, a number or null")
             if e in (None, 0, ""):
                 m.fail = None
             else:
@@ -410,8 +428,8 @@ class QnxTools:
                 if code not in errno.errorcode:
                     raise ToolError("unknown errno %r (use a name such as EIO, or a number)" % (e,))
                 m.fail = code
-        for k in args.get("accept_devctl", []):
-            m.devctl[_int_arg(k) & 0xFFFFFFFF] = None
+        for k in _dcmd_list(args.get("accept_devctl", [])):
+            m.devctl[k] = None
         return {"path": m.path, "read": m.read, "fail": m.fail}
 
     def qnx_mock_log(self, args):
@@ -505,7 +523,7 @@ TOOLS = [
      _obj({"path": S, "read": S, "fail_errno": {"type": ["string", "integer", "null"]},
            "accept_devctl": {"type": "array", "items": {"type": ["integer", "string"]}}}, ["path"]), False),
     ("qnx_mock_log", "What programs wrote and which devctls they sent to a mock (clear needs --allow-write).",
-     _obj({"path": S, "clear": {"type": "boolean"}}, ["path"]), True),
+     _obj({"path": S, "clear": {"type": "boolean"}}, ["path"]), False),
     ("qnx_mock_stop", "Remove a mock device. Needs --allow-write.", _obj({"path": S}, ["path"]), "destructive"),
     ("qnx_run", "Run a program on the target and capture its output. Needs --allow-exec.",
      _obj({"argv": {"type": "array", "items": S}, "timeout": N}, ["argv"]), False),
