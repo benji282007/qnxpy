@@ -109,8 +109,8 @@ flowchart LR
     mpy["qnx (MicroPython module)"]
     user["your 18-line script"]
   end
-  cat & cprog -- open --> pm --> k
-  cat & cprog -. read/write/devctl .-> k
+  cat & cprog -->|open| pm --> k
+  cat & cprog -.->|read, write, devctl| k
   cmsg --> k
   k <--> core
   core --- cpy & mpy
