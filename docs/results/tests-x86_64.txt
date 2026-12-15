@@ -47,6 +47,6 @@ test_hot_turns_heat_off (test_thermostat.ThermostatTest.test_hot_turns_heat_off)
 test_sensor_failure_is_reported (test_thermostat.ThermostatTest.test_sensor_failure_is_reported) ... ok
 
 ----------------------------------------------------------------------
-Ran 47 tests in 5.041s
+Ran 47 tests in 5.195s
 
 OK

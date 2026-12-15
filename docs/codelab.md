@@ -50,6 +50,8 @@ You'll use two terminals: **HOST** (your Linux shell, or the Mac) and **QNX** (l
 > apt update && apt install -y build-essential git python3 openssh-client
 > ```
 >
+> Later, re-enter the same container with `docker start -ai qnx-build`.
+>
 > Install the SDP with the Software Center's Linux command-line installer inside the container
 > (into `/root/qnx800`), or on any Linux machine and copy `~/qnx800` over. Booting QEMU and
 > `ssh`/`scp` then run on the Mac (`brew install qemu`), where `~/qnxpy` and `~/vm` are the
@@ -132,7 +134,7 @@ is involved.
    yet**. It handed you a `Request` and left the client blocked.
 4. `req.reply(...)` sent the bytes back with `MsgReply()`, and `cat` woke up.
 
-****Why does `cat` print the text only once?**** `req.reply(content)` treats `content` as the *whole
+**Why does `cat` print the text only once?** `req.reply(content)` treats `content` as the *whole
 file*. qnxpy slices it at the client's file offset, so the second `read()` gets 0 bytes,
 which is end-of-file. To send endless data instead, use `req.reply_stream(chunk)`.
 

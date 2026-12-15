@@ -48,7 +48,10 @@ make MICROPY_USER_C_MODULES=$PWD/../../../qnxpy/micropython
 |---|---|---|
 | `0001` | `sys.platform == "qnx"`, no `d_type`, and the `qnx` variant (selects `nto*-gcc` from `QNX_ARCH`) | platform bits upstream; the variant can stay in this recipe if upstream prefers |
 | `0002` | `_thread` locks use semaphores on QNX (QNX mutexes are owner-checked) | upstream, as a correctness fix |
-| `0003` | GC scans threads parked in blocking calls instead of signalling them (fixes a deadlock and spurious `EINTR`; not QNX-specific) | upstream, as a general unix-port fix |
+| `0003` | GC scans threads parked in blocking calls instead of signalling them (fixes a deadlock and spurious `EINTR`; not QNX-specific) | upstream, as a general unix-port fix (still needs an in-tree caller and a `tests/thread` case) |
+
+The optional `qnx` module requires the API from `0003` when threads are enabled
+(`MP_THREAD_UNIX_HAVE_BLOCKING`); without it a same-process client/server pair could deadlock in GC.
 
 Once they are merged upstream, the `patches/` directory can be dropped.
 

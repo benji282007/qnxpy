@@ -13,6 +13,7 @@
 #include <sys/iofunc.h>
 #include <sys/dispatch.h>
 #include <sys/neutrino.h>
+#include <devctl.h>
 
 #define QP_MAX_WRITE (1u << 20)   /* refuse single writes above 1 MiB */
 
@@ -125,8 +126,16 @@ static int h_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *ocb)
     int st = iofunc_devctl_default(ctp, msg, ocb);
     if (st != (int)_RESMGR_DEFAULT)
         return st;
+    /* The fd's open mode gates the data direction, as for read()/write(). */
+    unsigned dir = (unsigned)msg->i.dcmd & DEVDIR_TOFROM;
+    if ((dir & DEVDIR_TO) && !(ocb->ioflag & _IO_FLAG_WR))
+        return EBADF;
+    if ((dir & DEVDIR_FROM) && !(ocb->ioflag & _IO_FLAG_RD))
+        return EBADF;
     qp_resmgr_t *rm = rm_of(ocb);
-    size_t in = msg->i.nbytes;
+    /* Input exists only for DEVDIR_TO commands: size it from what was sent. */
+    size_t sent = (size_t)ctp->info.srcmsglen > sizeof(msg->i) ? (size_t)ctp->info.srcmsglen - sizeof(msg->i) : 0;
+    size_t in = (dir & DEVDIR_TO) ? (sent < msg->i.nbytes ? sent : msg->i.nbytes) : 0;
     if (in > QP_MAX_WRITE)
         return E2BIG;
     if (grow(rm, in ? in : 1))
@@ -247,9 +256,16 @@ int qp_resmgr_wait(qp_resmgr_t *rm, qp_request_t *req, long long timeout_ns)
             return -1;               /* errno: EINTR / ETIMEDOUT */
         rm->ctp = c;
         if (c->resmgr_context.rcvid == -1) {
-            /* the receive itself failed (timeout, signal) */
-            if (errno != ETIMEDOUT && errno != EINTR)
-                errno = ETIMEDOUT;
+            /* The receive itself failed: a timeout only if the deadline has
+             * passed, otherwise pass the real error through. */
+            int e = errno;
+            if (timeout_ns >= 0) {
+                struct timespec now;
+                clock_gettime(CLOCK_MONOTONIC, &now);
+                if ((now.tv_sec - t0.tv_sec) * 1000000000LL + (now.tv_nsec - t0.tv_nsec) >= timeout_ns)
+                    e = ETIMEDOUT;
+            }
+            errno = e ? e : EIO;
             return -1;
         }
         dispatch_handler(rm->ctp);

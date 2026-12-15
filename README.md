@@ -226,12 +226,13 @@ source ~/qnx800/qnxsdp-env.sh
 Make a QEMU target with Python included, then boot it:
 
 ```bash
+mkdir -p ~/vm && cd ~/vm
 mkqnximage --type=qemu --arch=x86_64 --python=yes --ssh-ident=$HOME/.ssh/id_ed25519.pub \
            --data-size=600 --data-inodes=60000 --build
-QNX_IMG=output tools/run-qemu.sh       # boots it without KVM; ssh on localhost:2222
+QNX_IMG=~/vm/output ~/qnxpy/tools/run-qemu.sh   # stays in the foreground; ssh on localhost:2222
 ```
 
-Copy the files over and run the tests on the target:
+In a second terminal, copy the files over and run the tests on the target:
 
 ```bash
 ssh -p 2222 root@localhost mkdir -p /tmp/qnxpy
@@ -291,7 +292,8 @@ info, buf = qnxpy.devctl(fd, dcmd, data=b"", size=None)   # qnxpy.DEVDIR_TO/FROM
 qnxpy.set_priority(prio, policy=qnxpy.SCHED_RR); qnxpy.get_priority()   # CPython only
 ```
 
-Every blocking call releases the GIL, honours `timeout=` (the kernel's `TimerTimeout()`, or the
+Every blocking call releases the GIL, honours `timeout=` (an `EINTR` that arrives within the
+last 5% of a `send` timeout is reported as `TimeoutError`) (the kernel's `TimerTimeout()`, or the
 dispatch layer's timeout for `ResMgr`), and turns signals into Python exceptions (Ctrl-C works).
 
 `examples/qnxmock.py` adds `MockDevice(path, read=...)` on top, for tests: `.read`, `.fail`,
@@ -328,12 +330,6 @@ dispatch layer's timeout for `ResMgr`), and turns signals into Python exceptions
 - **Not yet run on aarch64.** aarch64le binaries are built but not run on hardware or `qemu-virt`.
 - **One known MicroPython test failure.** `extmod/select_poll_basic.py` expects `POLLNVAL` on a closed fd from the
   generic poll path. This needs the POSIX poll fast-path, which needs remapping QNX's poll bits.
-
-## FAQ
-
-**Is there an AI part?** No, by design. qnxpy is infrastructure: it makes QNX's native IPC
-reachable from the language most test, tooling and ML code is already written in. Everything here
-runs offline on the target at zero cost.
 
 ## Repository layout
 

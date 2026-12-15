@@ -40,7 +40,10 @@ MP_ARGS = -C $(QNX_PROJECT_ROOT)/ports/unix VARIANT=qnx QNX_ARCH=$(QNX_ARCH) \
 # parallel per-CPU builds from patching the shared tree at the same time.
 PATCH_LOCK = $(QNX_PROJECT_ROOT)/.qnx-patch.lock
 patch:
-	@while ! mkdir $(PATCH_LOCK) 2>/dev/null; do sleep 1; done; \
+	@n=0; while ! mkdir $(PATCH_LOCK) 2>/dev/null; do \
+	  n=$$((n+1)); [ $$n -eq 1 ] && echo "waiting for $(PATCH_LOCK)"; \
+	  [ $$n -ge 120 ] && { echo "stale lock? delete the directory $(PATCH_LOCK)"; exit 1; }; \
+	  sleep 1; done; \
 	rc=0; for p in $(PROJECT_ROOT)/patches/*.patch; do \
 	  if git -C $(QNX_PROJECT_ROOT) apply --reverse --check $$p 2>/dev/null; then \
 	    echo "already applied: $$(basename $$p)"; \

@@ -1,4 +1,4 @@
-From 4b6c840d0242d26929ec51179130f664d1833e04 Mon Sep 17 00:00:00 2001
+From 85a208aa31b6573a8b297147050315a564d0310a Mon Sep 17 00:00:00 2001
 From: benji282007 <benjaminchacko28@gmail.com>
 Date: Tue, 15 Dec 2026 08:32:02 +0400
 Subject: [PATCH 3/3] unix/mpthreadport: Let GC scan threads parked in blocking
@@ -23,12 +23,12 @@ so it waits for any collection that is still scanning the stack.
 
 Signed-off-by: benji282007 <benjaminchacko28@gmail.com>
 ---
- ports/unix/mpthreadport.c | 59 +++++++++++++++++++++++++++++++++++++++
- ports/unix/mpthreadport.h |  5 ++++
- 2 files changed, 64 insertions(+)
+ ports/unix/mpthreadport.c | 64 +++++++++++++++++++++++++++++++++++++++
+ ports/unix/mpthreadport.h |  5 +++
+ 2 files changed, 69 insertions(+)
 
 diff --git a/ports/unix/mpthreadport.c b/ports/unix/mpthreadport.c
-index 3daa77f..6106f58 100644
+index 3daa77f..81984a7 100644
 --- a/ports/unix/mpthreadport.c
 +++ b/ports/unix/mpthreadport.c
 @@ -40,6 +40,8 @@
@@ -78,7 +78,7 @@ index 3daa77f..6106f58 100644
          pthread_kill(th->id, MP_THREAD_GC_SIGNAL);
          #if defined(__APPLE__)
          sem_wait(thread_signal_done_p);
-@@ -211,6 +230,45 @@ void mp_thread_gc_others(void) {
+@@ -211,6 +230,50 @@ void mp_thread_gc_others(void) {
      mp_thread_unix_end_atomic_section();
  }
  
@@ -92,6 +92,8 @@ index 3daa77f..6106f58 100644
 +}
 +
 +// Call around a blocking system call that does not touch the MicroPython heap.
++// Code between enter and exit must not allocate, and any buffers it passes to
++// the call must already be reachable from the caller's stack.
 +// Without this, a garbage collection in another thread interrupts the call
 +// with MP_THREAD_GC_SIGNAL: the call fails with EINTR (and cannot always be
 +// retried, e.g. a QNX MsgSend that the server already received), or, if the
@@ -102,6 +104,9 @@ index 3daa77f..6106f58 100644
 +    mp_thread_unix_begin_atomic_section();
 +    mp_thread_t *th = mp_thread_self();
 +    if (th != NULL) {
++        // Spill all callee-saved registers into this frame (scanned below),
++        // since some libcs mangle registers stored by setjmp.
++        __builtin_unwind_init();
 +        setjmp(th->blocking_regs);
 +        th->blocking_sp = (void *)&sp_marker;
 +        th->blocking_stack_top = MP_STATE_THREAD(stack_top);
@@ -124,7 +129,7 @@ index 3daa77f..6106f58 100644
  mp_state_thread_t *mp_thread_get_state(void) {
      return (mp_state_thread_t *)pthread_getspecific(tls_key);
  }
-@@ -293,6 +351,7 @@ mp_uint_t mp_thread_create(void *(*entry)(void *), void *arg, size_t *stack_size
+@@ -293,6 +356,7 @@ mp_uint_t mp_thread_create(void *(*entry)(void *), void *arg, size_t *stack_size
      mp_thread_t *th = malloc(sizeof(mp_thread_t));
      th->id = id;
      th->ready = 0;

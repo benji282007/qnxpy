@@ -30,7 +30,10 @@
 /* Around blocking kernel calls: release the VM, and (unix port without a GIL)
  * let other threads' garbage collections scan this thread without
  * interrupting the kernel call with a signal. */
-#if MICROPY_PY_THREAD && !MICROPY_PY_THREAD_GIL && defined(MP_THREAD_UNIX_HAVE_BLOCKING)
+#if MICROPY_PY_THREAD && !MICROPY_PY_THREAD_GIL && !defined(MP_THREAD_UNIX_HAVE_BLOCKING)
+#error "qnx module needs ports/micropython/patches/0003 (mp_thread_unix_blocking_enter) when threads have no GIL"
+#endif
+#if MICROPY_PY_THREAD && !MICROPY_PY_THREAD_GIL
 #define BLOCK_ENTER() do { MP_THREAD_GIL_EXIT(); mp_thread_unix_blocking_enter(); } while (0)
 #define BLOCK_EXIT()  do { mp_thread_unix_blocking_exit(); MP_THREAD_GIL_ENTER(); } while (0)
 #else
