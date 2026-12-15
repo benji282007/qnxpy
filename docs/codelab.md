@@ -93,6 +93,11 @@ mkqnximage --type=qemu --arch=x86_64 --python=yes --ssh-ident=$HOME/.ssh/id_ed25
            --data-size=600 --data-inodes=60000 --build
 ```
 
+`./build.sh` takes under a minute; `./build-micropython.sh` about 3–5 minutes the first time
+(it clones and builds MicroPython); `mkqnximage` about 2–5 minutes.
+**Checkpoint:** `ls ~/qnxpy/build/x86_64` lists `qnxpy.so`, `micropython`, `qnxmsg`,
+`thermostat_v1` and `speedmon`, and `~/vm/output` has `ifs.bin` and `disk-qemu.vmdk`.
+
 **HOST, in a second terminal:** boot it in the foreground and leave it running. On Apple
 Silicon this runs on the Mac, not in the container.
 
@@ -121,9 +126,14 @@ ssh -p 2222 root@localhost
 
 **QNX:**
 
-```console
-# cd /tmp/qnxpy && export PYTHONPATH=/tmp/qnxpy
-# python3 -c "import qnxpy; print(qnxpy.__version__)"
+```sh
+cd /tmp/qnxpy && export PYTHONPATH=/tmp/qnxpy
+python3 -c "import qnxpy; print(qnxpy.__version__)"
+```
+
+You should see:
+
+```text
 0.1.0
 ```
 
@@ -134,9 +144,8 @@ ssh -p 2222 root@localhost
 
 ## 1. Five lines: `/dev/hello` (5 min)
 
-> **How to read the blocks:** `sh` blocks are commands to paste as they are. In `console`
-> blocks, lines starting with `# ` are commands (`#` is root's prompt on QNX: copy what follows
-> it) and the other lines are the output you should see.
+> **How to read the blocks:** `sh` blocks are commands to paste as they are; `text` blocks
+> are the output you should see.
 
 **QNX:** paste this whole block:
 
@@ -211,8 +220,13 @@ done
 
 **Clean up:**
 
-```console
-# slay -f python3; ls /dev/hello /dev/slow
+```sh
+slay -f python3; ls /dev/hello /dev/slow
+```
+
+You should see:
+
+```text
 ls: /dev/hello: No such file or directory
 ls: /dev/slow: No such file or directory
 ```
@@ -246,16 +260,21 @@ for req in qnx.ResMgr("/dev/sensor"):
             req.error(22)                    # EINVAL
 ```
 
-```console
-# python3 sensor.py & sleep 1
-# cat /dev/sensor
+```sh
+python3 sensor.py & sleep 1
+cat /dev/sensor
+echo 30 > /dev/sensor
+cat /dev/sensor
+echo bogus > /dev/sensor; echo $?
+python3 -c "open('/dev/sensor','w').write('bogus')"
+```
+
+You should see:
+
+```text
 21.50
-# echo 30 > /dev/sensor
-# cat /dev/sensor
 25.75
-# echo bogus > /dev/sensor; echo $?
 1
-# python3 -c "open('/dev/sensor','w').write('bogus')"
 ...
 OSError: [Errno 22] Invalid argument
 ```
@@ -266,8 +285,13 @@ OSError: [Errno 22] Invalid argument
 How big is that compared with C? The same sensor written against the C resource-manager
 API is in `sensor_c.c`:
 
-```console
-# python3 loc.py sensor_c.c sensor.py
+```sh
+python3 loc.py sensor_c.c sensor.py
+```
+
+You should see:
+
+```text
    89 lines of code  sensor_c.c
    18 lines of code  sensor.py
 ```
@@ -300,16 +324,21 @@ with qnx.Channel("qnxpy-demo") as ch:        # name_attach("qnxpy-demo")
 `MsgSendPulse()`, and knows nothing about Python. Its lines and the server's lines interleave
 in your terminal:
 
-```console
-# python3 echo_server.py & sleep 1
+```sh
+python3 echo_server.py & sleep 1
+./qnxmsg qnxpy-demo "hello from C"
+./qnxmsg -p qnxpy-demo 7 42
+./qnxmsg -p qnxpy-demo 1 0                        # code 1 stops this server
+```
+
+You should see:
+
+```text
 listening as 'qnxpy-demo'
-# ./qnxmsg qnxpy-demo "hello from C"
 pid 958486 sent 'hello from C'                      <- server
 reply (25 bytes): python got: HELLO FROM C         <- client (24 chars + the NUL it sent back)
-# ./qnxmsg -p qnxpy-demo 7 42
 pulse sent                                          <- client: it doesn't wait for a reply
 pulse code=7 value=42                               <- server
-# ./qnxmsg -p qnxpy-demo 1 0                        # code 1 stops this server
 pulse sent
 pulse code=1 value=0
 ```
@@ -332,19 +361,29 @@ status, data = c.send(b"hi", raw=True)        # for C servers that reply EOK + d
 
 `sensor.py` from step 2 is still running:
 
-```console
-# slay -s KILL -f python3          # kill -9 every python3
-# ls /dev/sensor
+```sh
+slay -s KILL -f python3          # kill -9 every python3
+ls /dev/sensor
+```
+
+You should see:
+
+```text
 ls: /dev/sensor: No such file or directory
 ```
 
 The process manager owns the path-to-channel mapping, so when the process dies, the path
 disappears at once. Clients that were blocked on it get an error instead of hanging:
 
-```console
-# python3 slow.py & SLOW=$!; sleep 1
-# cat /dev/slow & sleep 0.5        # REPLY-blocked for 3 s...
-# kill -9 $SLOW                    # ...kill the server meanwhile
+```sh
+python3 slow.py & SLOW=$!; sleep 1
+cat /dev/slow & sleep 0.5        # REPLY-blocked for 3 s...
+kill -9 $SLOW                    # ...kill the server meanwhile
+```
+
+You should see:
+
+```text
 cat: /dev/slow: No such process
 ```
 
@@ -369,11 +408,16 @@ blocked until it answers. Keep handlers short.
 The `micropython` binary you built includes the same API as the module `qnx`, and `sensor.py`
 tries both imports:
 
-```console
-# ./micropython sensor.py & sleep 1
-# cat /dev/sensor
+```sh
+./micropython sensor.py & sleep 1
+cat /dev/sensor
+slay -f micropython
+```
+
+You should see:
+
+```text
 21.50
-# slay -f micropython
 ```
 
 Why bother? On the same emulated target:
@@ -425,8 +469,13 @@ class ThermostatTest(unittest.TestCase):
         ...
 ```
 
-```console
-# python3 -m unittest -v test_thermostat
+```sh
+python3 -m unittest -v test_thermostat
+```
+
+You should see:
+
+```text
 test_cold_turns_heat_on (test_thermostat.ThermostatTest.test_cold_turns_heat_on) ... ok
 test_comfortable_holds (test_thermostat.ThermostatTest.test_comfortable_holds) ... ok
 test_garbage_reading_is_fail_safe (test_thermostat.ThermostatTest.test_garbage_reading_is_fail_safe) ... ok
@@ -455,8 +504,13 @@ and run programs, all on the live target. First replay a scripted session withou
 assistant. `mcp_session.py` is a tiny MCP client that sends the tool calls listed in
 `thermostat.calls`, the same calls an assistant would make:
 
-```console
-# python3 mcp_session.py -- python3 qnx_mcp.py --allow-write --allow-exec < thermostat.calls | less
+```sh
+python3 mcp_session.py -- python3 qnx_mcp.py --allow-write --allow-exec < thermostat.calls | less
+```
+
+You should see:
+
+```text
 connected to qnx-mcp 0.1.0, 14 tools: qnx_system_info, qnx_list_devices, qnx_read, ...
 ...
 >>> qnx_mock_set {"path": "/dev/sensor", "fail_errno": null, "read": "ERR\n"}

@@ -1,0 +1,20 @@
+# Template: run the unmodified C binaries against qnxpy mocks on every commit.
+# Needs a runner that has the QNX SDP 8.0 installed (your licence) and QEMU.
+# Not used by this repo's GitHub Actions, which have no SDP.
+qnx-hil:
+  tags: [qnx-sdp]
+  script:
+    - source ~/qnx800/qnxsdp-env.sh
+    - ./build.sh                                        # qnxpy.so + the C programs under test
+    - (cd vm && mkqnximage --type=qemu --arch=x86_64 --python=yes
+         --ssh-ident=$HOME/.ssh/id_ed25519.pub --data-size=600 --data-inodes=60000 --build)
+    - QNX_IMG=vm/output SERIAL=file:qemu.log tools/run-qemu.sh &
+    - for i in $(seq 60); do tools/vm.sh run true && break; sleep 2; done   # wait for ssh
+    - tools/vm.sh push
+    - tools/vm.sh run 'python3 junit.py test_speedmon test_thermostat test_qnxpy test_mcp'
+    - scp -P 2222 -o StrictHostKeyChecking=no root@localhost:/tmp/qnxpy/results.xml .
+  artifacts:
+    when: always
+    paths: [results.xml, qemu.log]
+    reports:
+      junit: results.xml

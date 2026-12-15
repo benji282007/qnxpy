@@ -11,10 +11,13 @@
         ...run the C program under test...
         sensor.writes                     # list of bytes the program wrote
         sensor.devctls                    # list of (dcmd, bytes) the program sent
+        sensor.log                        # every request served: kind, time, pid, delay, errno/bytes
+        sensor.save_log("sensor.json")    # ...as JSON evidence for a test report
 
 The device lives in a background thread; it is removed again when the
 `with` block ends (or the process dies). CPython only.
 """
+import json
 import threading
 import time
 
@@ -34,6 +37,7 @@ class MockDevice:
         self.writes = []
         self.devctls = []
         self.handler_errors = []
+        self.log = []                       # evidence: one dict per request served
         self._rm = qnxpy.ResMgr(path, mode, devctl=True)
         self._stop = False
         self._error = None
@@ -64,25 +68,37 @@ class MockDevice:
         return self._t is not None and self._t.is_alive()
 
     def _handle(self, req):
+        entry = {"t": round(time.time(), 6), "kind": req.kind, "pid": req.pid}
+        if req.kind == "devctl":
+            entry["dcmd"] = "0x%08x" % (req.dcmd & 0xFFFFFFFF)
+        self.log.append(entry)
+        del self.log[:-10000]
         d = self.delay(req) if callable(self.delay) else self.delay
         if d:
             # The client stays REPLY-blocked meanwhile, exactly as with a slow
-            # driver; a client-side timeout is honoured when we answer.
+            # driver. A client-side timeout (TimerTimeout) only takes effect
+            # when we answer, so test timeouts that the client measures itself.
+            entry["delay_s"] = d
             time.sleep(d)
         if self.fail is not None:
+            entry["errno"] = self.fail
             req.error(self.fail)
         elif req.kind == "read":
             content = self.read(req) if callable(self.read) else self.read
+            served = len(content) if self.stream else max(0, len(content) - req.offset)
+            entry["bytes"] = min(served, req.nbytes) if hasattr(req, "nbytes") else served
             if self.stream:
                 req.reply_stream(content)
             else:
                 req.reply(content)
         elif req.kind == "write":
+            entry["bytes"] = len(req.data)
             self.writes.append(req.data)
             req.reply()
         elif req.kind == "devctl":
             self.devctls.append((req.dcmd, req.data))
             if req.dcmd not in self.devctl:
+                entry["errno"] = 25
                 req.error(25)               # ENOTTY: "Inappropriate I/O control operation"
                 return
             h = self.devctl[req.dcmd]
@@ -93,6 +109,11 @@ class MockDevice:
                 req.reply(out[1], ret=out[0])
             else:
                 req.reply(out)
+
+    def save_log(self, path):
+        """Write every request this mock served (see `log`) as JSON evidence."""
+        with open(path, "w") as f:
+            json.dump({"device": self.path, "requests": self.log}, f, indent=1)
 
     # -- lifecycle -------------------------------------------------------
     def close(self):

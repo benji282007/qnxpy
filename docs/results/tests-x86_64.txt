@@ -72,6 +72,7 @@ test_unknown_argument_is_rejected (test_mcp.McpProtocol.test_unknown_argument_is
 test_unknown_method_and_tool (test_mcp.McpProtocol.test_unknown_method_and_tool) ... ok
 
 ----------------------------------------------------------------------
-Ran 72 tests in 32.855s
+Ran 72 tests in 35.003s
 
 OK
+wrote results.xml

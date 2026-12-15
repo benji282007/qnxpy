@@ -52,6 +52,9 @@ class SpeedMonitorTest(unittest.TestCase):
         out = self.run_monitor(7)
         self.assertIn("speed signal timeout", out)
         self.assertIn("SAFE_STATE", out)
+        # the mock's log is the evidence that the fault was really injected
+        reads = [e for e in self.can.log if e["kind"] == "read"]
+        self.assertEqual([e.get("delay_s") for e in reads[:3]], [None, None, 0.3])
 
     def test_implausible_jump_is_a_dtc(self):
         self.bus([speed(50), speed(51), speed(140)])

@@ -231,14 +231,25 @@ def test_late_frame_is_a_timeout_dtc(self):
 
 **In CI:** build once with the SDP, make a QEMU image with `mkqnximage` (codelab step 0), then
 on every run: boot it headless (`tools/run-qemu.sh`, ~10–60 s under TCG, seconds with KVM),
-copy the binaries (`tools/vm.sh push`) and run `python3 -m unittest`; its exit status gates the
-job. The full 72-test suite takes about 33 s on the emulated target.
+copy the binaries (`tools/vm.sh push`) and run `python3 tools/junit.py test_speedmon ...`: it
+writes JUnit XML (standard library only) and its exit status gates the job. The full 72-test
+suite takes about 33 s on the emulated target. A GitLab job template is in
+[docs/ci/qnx-hil.gitlab-ci.yml](docs/ci/qnx-hil.gitlab-ci.yml); it needs a runner with the SDP.
+
+**Which timeouts can be tested.** `mock.delay` keeps the client REPLY-blocked, exactly like a
+slow driver. A client that measures its own deadline (a monotonic clock between frames, as
+`speedmon.c` does, or a watchdog thread) sees the fault on time. A client that relies on a
+kernel timeout on the blocking call itself (`TimerTimeout()` around `read()`) is unblocked only
+when the mock answers, because the mock sleeps instead of receiving. Test that style with
+`mock.fail = errno.ETIMEDOUT`, or keep delays below the deadline.
 
 **Tool qualification (ISO 26262-8 §11).** A mock that answered wrongly could hide a defect, so
-used for verification evidence qnxpy would likely be classed TI2; we'd aim for TD1–2 (→ TCL1–2)
-by detection: every mock logs each request it served (`mock.writes`, `mock.devctls`, the MCP
-`qnx_mock_log`) as reviewable evidence, and the on-target suite here serves as the tool's
-validation suite. Python is meant for a **test image variant** only, never the production image.
+if its results are used as verification evidence, qnxpy needs a tool-confidence assessment by
+the project's safety team. Our candidate input to that assessment is detection: every mock keeps
+an evidence log of each request it served (`mock.log`: kind, time, client pid, injected delay,
+errno or byte count; `mock.save_log("x.json")` for the test report; `qnx_mock_log` over MCP),
+`test_speedmon` asserts on that log to prove the fault was really injected, and the on-target
+suite here can serve as the tool's validation suite. Python is meant for a **test image variant** only, never the production image.
 We have no qualification kit or safety manual yet; that is the next step for production use.
 
 ## AI assistants on a live QNX target (MCP)
