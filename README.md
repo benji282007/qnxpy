@@ -203,9 +203,10 @@ All 72 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run 
   source: normal traffic, a late frame (timing fault → timeout DTC), implausible values,
   bus-off before and during operation, and a refused bitrate `devctl`.
 - `tests/test_mcp.py`, **13**: the MCP server driven over stdio like a real client.
-- **MicroPython's own upstream test-suite on QNX: 937/938 test files**
-  (28,397 test cases; 126 skipped for optional features that aren't built). The one failure is
-  covered under [Limitations](#limitations).
+- **MicroPython's own upstream test-suite on QNX: 938/938 test files pass**
+  (28,397 test cases; 126 skipped for optional features that aren't built). The last failure,
+  `select_poll_basic`, was a real bug: a closed socket polled as "no events" instead of
+  `POLLNVAL` on ports without the POSIX poll fast path. Fixed in patch `0004`.
 
 ## Use it in a test rig or CI
 
@@ -291,7 +292,7 @@ rejects unknown or missing arguments.
 
 ## The MicroPython port
 
-We found no earlier public MicroPython port for QNX. It's three small, upstreamable patches
+We found no earlier public MicroPython port for QNX. It's four small, upstreamable patches
 ([ports/micropython/patches](ports/micropython/patches)) against
 [micropython/micropython](https://github.com/micropython/micropython)
 (commit in [UPSTREAM_COMMIT](ports/micropython/UPSTREAM_COMMIT)):
@@ -315,6 +316,9 @@ We found no earlier public MicroPython port for QNX. It's three small, upstreama
    blocking call, so the GC scans it without a signal. That also stops GC turning blocking
    calls into `EINTR` on Linux. Without the patch: 20/20 runs deadlock; with it: 0/20
    ([output](docs/results/micropython-gc-parking-x86_64.txt)).
+4. **`0004`, `POLLNVAL` for a closed socket.** With the poll fast path off, `select.poll` asks the
+   socket itself, and a closed socket (fd -1) reported no events instead of `POLLNVAL`. This
+   affects any port that disables the fast path; it was the last failing upstream test on QNX.
 
 [ports/micropython](ports/micropython) is a recipe in the layout of QNX's
 [qnx-ports/build-files](https://github.com/qnx-ports/build-files). It applies the patches,
@@ -468,8 +472,8 @@ dispatch layer's timeout for `ResMgr`), and turns signals into Python exceptions
 - **aarch64 is emulated, and only a smoke test.** It runs on QEMU's Raspberry Pi 4, not a real
   board. That image has no CPython, so the CPython and MCP tests run on x86_64 only. On aarch64 the
   MicroPython port, C tools, resource managers, HIL thermostat and GC fix are checked.
-- **One known MicroPython test failure.** `extmod/select_poll_basic.py` expects `POLLNVAL` on a closed fd from the
-  generic poll path. This needs the POSIX poll fast-path, which needs remapping QNX's poll bits.
+- **MicroPython's POSIX poll fast path is off on QNX**, because QNX's `POLL*` bit values differ
+  from MicroPython's. `select.poll` works through the generic path (slightly slower for many fds).
 
 ## Repository layout
 
