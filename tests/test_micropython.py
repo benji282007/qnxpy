@@ -69,6 +69,8 @@ class MicroPythonInterop(unittest.TestCase):
 
     def test_sensor_rejects_nan_and_inf(self):
         # Found in a live MCP session: one "nan" write used to poison the reading for good.
+        if os.path.exists("/dev/sensor"):
+            self.skipTest("/dev/sensor is already served by another process")
         p = subprocess.Popen([MP, os.path.join(HERE, "sensor.py")])
         try:
             for _ in range(100):

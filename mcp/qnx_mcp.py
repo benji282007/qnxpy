@@ -184,6 +184,12 @@ def _bytes_arg(args, key="data", hex_key="data_hex"):
     return str(args.get(key, "")).encode()
 
 
+def _need_payload(args):
+    """qnx_write and qnx_send must say what to send: no silent empty writes."""
+    if ("data" in args) == ("data_hex" in args):
+        raise ToolError("give exactly one of data (text) or data_hex")
+
+
 def _int_arg(v):
     if isinstance(v, str):
         return int(v, 0)                  # accepts 0x... too
@@ -326,6 +332,7 @@ class QnxTools:
 
     def qnx_write(self, args):
         self._need("allow_write", "writing to devices")
+        _need_payload(args)
         path, data = args["path"], _bytes_arg(args)
 
         if len(data) > MAX_OUTPUT:
@@ -357,6 +364,7 @@ class QnxTools:
 
     def qnx_send(self, args):
         self._need("allow_write", "MsgSend")
+        _need_payload(args)
         name, data = args["name"], _bytes_arg(args)
         if len(data) > MAX_OUTPUT:
             raise ToolError("at most %d bytes per message" % MAX_OUTPUT)
@@ -541,7 +549,7 @@ def _check_args(name, args):
     if unknown:
         raise ToolError("unknown argument(s) %s; %s takes: %s" % (
             ", ".join(unknown), name, ", ".join(schema["properties"]) or "no arguments"))
-    missing = [k for k in schema["required"] if k not in args]
+    missing = [k for k in schema["required"] if args.get(k) is None]
     if missing:
         raise ToolError("missing required argument(s): %s" % ", ".join(missing))
 

@@ -81,7 +81,8 @@ class McpProtocol(unittest.TestCase):
         self.assertIn("null", [d["name"] for d in devs["entries"]])
 
     def test_unknown_argument_is_rejected(self):
-        # A live session passed "text" instead of "data"; it used to send an empty write.
+        # A live session passed "text" instead of "data" to qnx_write, and an empty write
+        # was sent. Misspelt, missing and null arguments are now errors.
         r, text = self.c.call("qnx_read", path="/dev/null", bytes=4)
         self.assertTrue(r["isError"])
         self.assertIn("unknown argument(s) bytes", text)
@@ -89,6 +90,16 @@ class McpProtocol(unittest.TestCase):
         r, text = self.c.call("qnx_read")
         self.assertTrue(r["isError"])
         self.assertIn("missing required argument(s): path", text)
+        r, text = self.c.call("qnx_read", path=None)
+        self.assertIn("missing required argument(s): path", text)
+        w = Client("--allow-write")
+        self.addCleanup(w.close)
+        for args in ({}, {"data": "x", "data_hex": "78"}):
+            r, text = w.call("qnx_write", path="/dev/null", **args)
+            self.assertTrue(r["isError"], args)
+            self.assertIn("exactly one of data", text)
+        r, res = w.call("qnx_write", path="/dev/null", data="x")
+        self.assertEqual(res["written"], 1)
 
     def test_errors_are_tool_errors(self):
         r, text = self.c.call("qnx_read", path="/dev/does-not-exist")

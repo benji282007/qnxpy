@@ -58,14 +58,16 @@ static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb)
     char buf[64];
     if (nbytes >= sizeof buf)
         return EINVAL;
-    if (resmgr_msgget(ctp, buf, nbytes, sizeof(msg->i)) == -1)
+    if ((status = resmgr_msgget(ctp, buf, nbytes, sizeof(msg->i))) == -1)
         return errno;
-    buf[nbytes] = '\0';
+    buf[status] = '\0';                /* status = bytes actually copied */
 
+    /* Like Python's float() here: surrounding whitespace is fine; nan, inf, hex,
+     * trailing garbage and implausible values are EINVAL (so is an empty write). */
     char *end;
     double v = strtod(buf, &end);
-    if (end == buf || (*end && *end != '\n') || !isfinite(v) || v < -50 || v > 150)
-        return EINVAL;                  /* reject nan, inf, garbage, nonsense */
+    if (end == buf || end[strspn(end, " \t\r\n")] || strpbrk(buf, "xX") || !isfinite(v) || v < -50 || v > 150)
+        return EINVAL;
     target = v;
 
     _IO_SET_WRITE_NBYTES(ctp, nbytes);

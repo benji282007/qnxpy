@@ -164,7 +164,7 @@ client and server share one process, so it isn't comparable.)
 All 64 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run verbatim
 ([transcript](docs/results/codelab-walkthrough-x86_64.txt)).
 
-- `tests/test_qnxpy.py`, **33**:
+- `tests/test_qnxpy.py`, **35**:
   - send, receive, reply and error
   - truncation, and large messages (200 KB via `MsgRead`)
   - pulses and timeouts
@@ -174,12 +174,13 @@ All 64 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run 
   - open/close events, mode and stat, and `kill -9` cleanup
   - client timeout against a held message, replies to vanished senders, raw `send`, zero-byte write ack
   - `devctl` in both directions (and off by default), `wait(timeout)`
-- `tests/test_micropython.py`, **9**: CPython, C and MicroPython talking to each other in every
+  - both sensor examples refuse `nan`, `inf`, garbage and implausible values
+- `tests/test_micropython.py`, **10**: CPython, C and MicroPython talking to each other in every
   direction, `devctl` into MicroPython, and GC while a client thread is blocked (below).
 - `examples/test_thermostat.py`, **7**: an unmodified C program tested against a mocked sensor
   and a mocked `devctl`-controlled heater, including failures of each, plus regression tests for
   the fail-unsafe bug in `thermostat_v1` (below).
-- `tests/test_mcp.py`, **11**: the MCP server driven over stdio like a real client.
+- `tests/test_mcp.py`, **12**: the MCP server driven over stdio like a real client.
 - **MicroPython's own upstream test-suite on QNX: 937/938 test files**
   (28,397 test cases; 126 skipped for optional features that aren't built). The one failure is
   covered under [Limitations](#limitations).

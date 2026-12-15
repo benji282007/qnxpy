@@ -430,13 +430,15 @@ class SensorExamples(unittest.TestCase):
     reading (a live MCP session found that one "nan" write broke sensor_c for good)."""
 
     def check(self, argv):
+        if os.path.exists("/dev/sensor"):
+            self.skipTest("/dev/sensor is already served by another process")
         p = subprocess.Popen(argv, cwd=HERE)
         try:
             for _ in range(100):
                 if os.path.exists("/dev/sensor"):
                     break
                 time.sleep(0.05)
-            for bad in ("nan\n", "inf\n", "-inf\n", "1e9\n", "30abc\n", ""):
+            for bad in ("nan\n", "inf\n", "-inf\n", "1e9\n", "30abc\n", "0x1e\n", ""):
                 with self.assertRaises(OSError, msg=repr(bad)) as cm:
                     fd = os.open("/dev/sensor", os.O_WRONLY)
                     try:
@@ -445,13 +447,14 @@ class SensorExamples(unittest.TestCase):
                         os.close(fd)
                 self.assertEqual(cm.exception.errno, errno.EINVAL, repr(bad))
             with open("/dev/sensor", "w") as f:
-                f.write("30\n")
+                f.write(" 30\r\n")         # whitespace around a number is fine in both
             with open("/dev/sensor") as f:
                 self.assertEqual(f.read(), "25.75\n")
         finally:
             p.kill()
             p.wait(5)
         time.sleep(0.2)
+        self.assertFalse(os.path.exists("/dev/sensor"), "kill -9 must remove the path")
 
     def test_sensor_py(self):
         self.check([sys.executable, os.path.join(HERE, "sensor.py")])
