@@ -2,7 +2,7 @@
 
 **Write a QNX device driver in 18 lines of Python, and existing C programs can't tell the difference.**
 
-**[Try it: the 30-minute codelab →](docs/codelab.md)**
+**[Watch the 3-minute demo ▶](https://youtu.be/jrlhvedATOQ)** · **[Try it: the 30-minute codelab →](docs/codelab.md)**
 
 [Codelab](docs/codelab.md) · [Use it in CI](#use-it-in-a-test-rig-or-ci) · [AI assistants (MCP)](mcp) · [Results](docs/results) · [MicroPython port](ports/micropython) · [API](#api) · [Limitations](#limitations)
 
