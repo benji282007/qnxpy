@@ -157,7 +157,7 @@ client and server share one process, so it isn't comparable.)
 
 **Tests, all run on the QNX target:**
 
-All 58 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run verbatim
+All 59 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run verbatim
 ([transcript](docs/results/codelab-walkthrough-x86_64.txt)).
 
 - `tests/test_qnxpy.py`, **33**:
@@ -174,8 +174,8 @@ All 58 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run 
   direction, `devctl` into MicroPython, and GC while a client thread is blocked (below).
 - `examples/test_thermostat.py`, **7**: an unmodified C program tested against a mocked sensor
   and a mocked `devctl`-controlled heater, including failures of each, plus regression tests for
-  the bug an AI assistant found (below).
-- `tests/test_mcp.py`, **9**: the MCP server driven over stdio like a real client.
+  the fail-unsafe bug in `thermostat_v1` (below).
+- `tests/test_mcp.py`, **10**: the MCP server driven over stdio like a real client.
 - **MicroPython's own upstream test-suite on QNX: 937/938 test files**
   (28,397 test cases; 126 skipped for optional features that aren't built). The one failure is
   covered under [Limitations](#limitations).
@@ -188,11 +188,13 @@ them, send `devctl`s and messages, see who is REPLY-blocked on whom, **mock hard
 the program under test. It is read-only unless started with `--allow-write` / `--allow-exec`.
 It needs no API keys and no dependencies.
 
-Given only *"test the thermostat against mocked hardware, look for unsafe behaviour"*, an
-assistant using it found a real bug in `thermostat_v1` ([session](docs/results/mcp-session-x86_64.txt)).
-A sensor answering `ERR` was read as 0.0 °C, so the heater turned **on** and the program
-reported success. The fixed `thermostat.c` fails safe (heater off, exit 5), and both builds
-have regression tests.
+Example: the thermostat as first committed (commit a751c5c, before qnx_mcp existed) had a
+fail-unsafe bug. A sensor answering `ERR` was read as 0.0 °C, so the heater turned **on** and
+the program reported success. A scripted MCP session ([transcript](docs/results/mcp-session-x86_64.txt),
+[calls](mcp/sessions/thermostat.calls)) reproduces it through the tools: mock both devices,
+decode the heater's `devctl`, inject faults, then verify the fix. The fixed `thermostat.c`
+fails safe (heater off, exit 5); the old one is kept as `thermostat_v1`, and both have
+regression tests.
 
 ```
 >>> qnx_mock_set {"path": "/dev/sensor", "fail_errno": null, "read": "ERR\n"}

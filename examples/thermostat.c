@@ -11,8 +11,8 @@
  *
  * Built twice by build.sh: `thermostat`, and `thermostat_v1` (-DTHERMOSTAT_V1),
  * the first release, kept as a test target. v1 parsed with atof(), so a sensor
- * answering "ERR" read as 0.0 degrees and turned the heater ON. An AI assistant
- * found that through the qnx_mcp tools; see docs/results/mcp-session-x86_64.txt.
+ * answering "ERR" read as 0.0 degrees and turned the heater ON. The qnx_mcp
+ * session in docs/results/mcp-session-x86_64.txt reproduces it and verifies the fix.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -45,7 +45,9 @@ int main(int argc, char **argv)
     char *end;
     errno = 0;
     double t = strtod(buf, &end);
-    int fault = end == buf || errno != 0 || !isfinite(t) || t < -60.0 || t > 150.0;
+    int fault = end == buf || errno != 0 || !isfinite(t) || t < -60.0 || t > 150.0
+                || n == (ssize_t)sizeof buf - 1     /* may be cut off */
+                || memchr(buf, '\0', (size_t)n) != NULL;
     while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') end++;
     fault |= *end != '\0';                /* trailing junk, e.g. "21.5C" */
 #endif
@@ -61,7 +63,7 @@ int main(int argc, char **argv)
     if (argc > 2 && strcmp(action, "HOLD") != 0) {
         int hfd = open(argv[2], O_RDWR);
         if (hfd == -1) { fprintf(stderr, "open %s: %s\n", argv[2], strerror(errno)); return 4; }
-        int on = action[5] == 'O' && action[6] == 'N';
+        int on = strcmp(action, "HEAT_ON") == 0;
         int rc = devctl(hfd, DCMD_HEATER_SET, &on, sizeof on, NULL);
         close(hfd);
         if (rc != EOK) { fprintf(stderr, "heater: %s\n", strerror(rc)); return 4; }

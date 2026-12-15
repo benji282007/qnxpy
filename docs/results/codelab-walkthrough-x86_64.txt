@@ -90,14 +90,15 @@ test_sensor_failure_is_reported (test_thermostat.ThermostatTest.test_sensor_fail
 test_v1_turned_the_heater_on_for_garbage (test_thermostat.ThermostatTest.test_v1_turned_the_heater_on_for_garbage) ... ok
 
 ----------------------------------------------------------------------
-Ran 7 tests in 2.121s
+Ran 7 tests in 1.742s
 
 OK
 + python3 mcp_session.py -- python3 qnx_mcp.py --allow-write --allow-exec
 + < thermostat.calls 
 connected to qnx-mcp 0.1.0, 14 tools: qnx_system_info, qnx_list_devices, qnx_read, qnx_processes, qnx_blocked_on, qnx_write, qnx_devctl, qnx_send, qnx_pulse, qnx_mock_start, qnx_mock_set, qnx_mock_log, qnx_mock_stop, qnx_run
 
-# Replay of an assistant's hardware-in-the-loop session through qnx_mcp.
+# A scripted hardware-in-the-loop session through qnx_mcp: the tool calls an
+# assistant makes to test thermostat_v1 (the thermostat as committed in a751c5c).
 # Task: "Test the thermostat in /tmp/qnxpy against mocked hardware. It reads
 # /dev/sensor and drives the heater with devctl. Look for unsafe behaviour."
 >>> qnx_system_info {}
@@ -111,14 +112,14 @@ connected to qnx-mcp 0.1.0, 14 tools: qnx_system_info, qnx_list_devices, qnx_rea
 <<< {"exit_code": 4, "stdout": "18.4 HEAT_ON\n", "stderr": "heater: Inappropriate I/O control operation\n"}
 # The heater rejected an unknown devctl. Which command did the program send?
 >>> qnx_mock_log {"path": "/dev/heater", "clear": true}
-<<< {"path": "/dev/heater", "writes": [], "devctls": [{"dcmd": "0x80040542", "direction": "to device", "size": 4, "class": 5, "cmd": 66, "data_hex": "01000000"}]}
+<<< {"path": "/dev/heater", "alive": true, "handler_errors": [], "writes": [], "devctls": [{"dcmd": "0x80040542", "direction": "to device", "size": 4, "class": 5, "cmd": 66, "data_hex": "01000000"}]}
 # 0x80040542 = __DIOT(_DCMD_MISC, 0x42, int): 4 bytes to the device. Accept it.
 >>> qnx_mock_set {"path": "/dev/heater", "accept_devctl": ["0x80040542"]}
 <<< {"path": "/dev/heater", "read": "", "fail": null}
 >>> qnx_run {"argv": ["/tmp/qnxpy/thermostat_v1", "/dev/sensor", "/dev/heater"]}
 <<< {"exit_code": 0, "stdout": "18.4 HEAT_ON\n", "stderr": ""}
 >>> qnx_mock_log {"path": "/dev/heater", "clear": true}
-<<< {"path": "/dev/heater", "writes": [], "devctls": [{"dcmd": "0x80040542", "direction": "to device", "size": 4, "class": 5, "cmd": 66, "data_hex": "01000000"}]}
+<<< {"path": "/dev/heater", "alive": true, "handler_errors": [], "writes": [], "devctls": [{"dcmd": "0x80040542", "direction": "to device", "size": 4, "class": 5, "cmd": 66, "data_hex": "01000000"}]}
 # Cold -> HEAT_ON with int 1. Now the failure modes of the sensor.
 >>> qnx_mock_set {"path": "/dev/sensor", "fail_errno": "EIO"}
 <<< {"path": "/dev/sensor", "read": "18.4\n", "fail": 5}
@@ -130,7 +131,7 @@ connected to qnx-mcp 0.1.0, 14 tools: qnx_system_info, qnx_list_devices, qnx_rea
 >>> qnx_run {"argv": ["/tmp/qnxpy/thermostat_v1", "/dev/sensor", "/dev/heater"]}
 <<< {"exit_code": 0, "stdout": "0.0 HEAT_ON\n", "stderr": ""}
 >>> qnx_mock_log {"path": "/dev/heater", "clear": true}
-<<< {"path": "/dev/heater", "writes": [], "devctls": [{"dcmd": "0x80040542", "direction": "to device", "size": 4, "class": 5, "cmd": 66, "data_hex": "01000000"}]}
+<<< {"path": "/dev/heater", "alive": true, "handler_errors": [], "writes": [], "devctls": [{"dcmd": "0x80040542", "direction": "to device", "size": 4, "class": 5, "cmd": 66, "data_hex": "01000000"}]}
 # BUG: "ERR" is read as 0.0 degrees, the heater is switched ON and the exit code
 # is 0. A broken sensor makes the heater run unchecked: fail-unsafe.
 >>> qnx_mock_set {"path": "/dev/sensor", "read": "nan\n"}
@@ -147,7 +148,7 @@ connected to qnx-mcp 0.1.0, 14 tools: qnx_system_info, qnx_list_devices, qnx_rea
 >>> qnx_run {"argv": ["/tmp/qnxpy/thermostat", "/dev/sensor", "/dev/heater"]}
 <<< {"exit_code": 5, "stdout": "FAULT HEAT_OFF\n", "stderr": "sensor fault: bad reading \"ERR\", heater off\n"}
 >>> qnx_mock_log {"path": "/dev/heater", "clear": true}
-<<< {"path": "/dev/heater", "writes": [], "devctls": [{"dcmd": "0x80040542", "direction": "to device", "size": 4, "class": 5, "cmd": 66, "data_hex": "00000000"}, {"dcmd": "0x80040542", "direction": "to device", "size": 4, "class": 5, "cmd": 66, "data_hex": "00000000"}]}
+<<< {"path": "/dev/heater", "alive": true, "handler_errors": [], "writes": [], "devctls": [{"dcmd": "0x80040542", "direction": "to device", "size": 4, "class": 5, "cmd": 66, "data_hex": "00000000"}, {"dcmd": "0x80040542", "direction": "to device", "size": 4, "class": 5, "cmd": 66, "data_hex": "00000000"}]}
 >>> qnx_mock_set {"path": "/dev/sensor", "read": "18.4\n"}
 <<< {"path": "/dev/sensor", "read": "18.4\n", "fail": null}
 >>> qnx_run {"argv": ["/tmp/qnxpy/thermostat", "/dev/sensor", "/dev/heater"]}

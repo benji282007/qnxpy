@@ -56,9 +56,9 @@ class ThermostatTest(unittest.TestCase):
         r = self.run_thermostat(rc=4)
         self.assertIn("heater:", r.stderr)
 
-    # Regression tests for the bug the AI session found (see thermostat.c).
+    # Regression tests for the fail-unsafe parse in thermostat_v1 (see thermostat.c).
     def test_garbage_reading_is_fail_safe(self):
-        for reading in ("ERR\n", "\n", "nan\n", "inf\n", "21.5C\n", "999\n"):
+        for reading in ("ERR\n", "\n", "nan\n", "inf\n", "21.5C\n", "999\n", "20\0junk\n", "2" * 40):
             with self.subTest(reading=reading):
                 self.heater.devctls.clear()
                 self.sensor.read = reading

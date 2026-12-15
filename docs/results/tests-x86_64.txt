@@ -53,11 +53,12 @@ test_stuck_server_is_diagnosed (test_mcp.McpHardwareInTheLoop.test_stuck_server_
 test_thermostat_session (test_mcp.McpHardwareInTheLoop.test_thermostat_session) ... ok
 test_errors_are_tool_errors (test_mcp.McpProtocol.test_errors_are_tool_errors) ... ok
 test_initialize_and_list (test_mcp.McpProtocol.test_initialize_and_list) ... ok
+test_malformed_input_keeps_session_alive (test_mcp.McpProtocol.test_malformed_input_keeps_session_alive) ... ok
 test_read_only_by_default (test_mcp.McpProtocol.test_read_only_by_default) ... ok
 test_system_info_and_devices (test_mcp.McpProtocol.test_system_info_and_devices) ... ok
 test_unknown_method_and_tool (test_mcp.McpProtocol.test_unknown_method_and_tool) ... ok
 
 ----------------------------------------------------------------------
-Ran 58 tests in 11.934s
+Ran 59 tests in 19.314s
 
 OK

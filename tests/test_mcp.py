@@ -52,6 +52,15 @@ class McpProtocol(unittest.TestCase):
         for n in ("qnx_read", "qnx_devctl", "qnx_blocked_on", "qnx_mock_start", "qnx_run"):
             self.assertIn(n, names)
 
+    def test_malformed_input_keeps_session_alive(self):
+        for line in ("5", "null", "[1,2]", "{not json"):
+            self.c.p.stdin.write(line + "\n")
+            self.c.p.stdin.flush()
+            self.assertIn(json.loads(self.c.p.stdout.readline())["error"]["code"], (-32600, -32700))
+        r, text = self.c.call("qnx_read", path="/dev/null", max_bytes="lots")
+        self.assertTrue(r["isError"])
+        self.assertEqual(self.c.rpc("ping")["result"], {})
+
     def test_unknown_method_and_tool(self):
         self.assertEqual(self.c.rpc("nope")["error"]["code"], -32601)
         self.assertEqual(self.c.rpc("tools/call", {"name": "rm_rf"})["error"]["code"], -32602)
@@ -60,6 +69,8 @@ class McpProtocol(unittest.TestCase):
         r, text = self.c.call("qnx_write", path="/dev/null", data="x")
         self.assertTrue(r["isError"])
         self.assertIn("--allow-write", text)
+        r, text = self.c.call("qnx_devctl", path="/dev/null", dcmd="0x40040101")
+        self.assertIn("--allow-write", text)
         r, text = self.c.call("qnx_run", argv=["true"])
         self.assertIn("--allow-exec", text)
 
@@ -67,7 +78,7 @@ class McpProtocol(unittest.TestCase):
         _, info = self.c.call("qnx_system_info")
         self.assertEqual(info["os"], "QNX")
         _, devs = self.c.call("qnx_list_devices")
-        self.assertIn("null", [d["name"] for d in devs])
+        self.assertIn("null", [d["name"] for d in devs["entries"]])
 
     def test_errors_are_tool_errors(self):
         r, text = self.c.call("qnx_read", path="/dev/does-not-exist")
@@ -95,6 +106,8 @@ class McpHardwareInTheLoop(unittest.TestCase):
         self.assertEqual([(d["dcmd"], d["direction"], d["data_hex"]) for d in log["devctls"]],
                          [("0x%08x" % DCMD_HEATER_SET, "to device", "01000000")])
 
+        r, _ = c.call("qnx_mock_set", path="/dev/mcp-sensor", fail_errno="__name__")
+        self.assertTrue(r["isError"])
         c.call("qnx_mock_set", path="/dev/mcp-sensor", fail_errno="EIO")
         _, run = c.call("qnx_run", argv=[THERMOSTAT, "/dev/mcp-sensor", "/dev/mcp-heater"])
         self.assertEqual(run["exit_code"], 3)
@@ -119,16 +132,27 @@ class McpHardwareInTheLoop(unittest.TestCase):
         srv = subprocess.Popen([sys.executable, "-c", code], env=dict(os.environ, PYTHONPATH=HERE))
         self.addCleanup(lambda: (srv.kill(), srv.wait(5)))
         for _ in range(100):
-            if os.path.exists("/dev/mcp-stuck"):
+            if "mcp-stuck" in os.listdir("/dev"):
                 break
             time.sleep(0.05)
-        r, text = self.c.call("qnx_read", path="/dev/mcp-stuck", timeout=1)
+        self.assertIn("mcp-stuck", os.listdir("/dev"))
+        r, text = self.c.call("qnx_read", path="/dev/mcp-stuck", timeout=2)
         self.assertTrue(r["isError"])
         self.assertIn("has not replied", text)
         cat = subprocess.Popen(["cat", "/dev/mcp-stuck"], stdout=subprocess.DEVNULL)
-        # the server must die first: a REPLY/SEND-blocked client holds off SIGKILL
+        # the server must die first: a REPLY-blocked client holds off SIGKILL
         self.addCleanup(lambda: (cat.kill(), srv.kill(), cat.wait(5)))
-        time.sleep(0.5)
+        for _ in range(100):           # wait until cat is blocked on the server
+            _, ps = self.c.call("qnx_processes", name="cat")
+            if any(t["pid"] == cat.pid and t["state"] in ("SEND", "REPLY") for t in ps["threads"]):
+                break
+            time.sleep(0.05)
+        # the listing still works with a stuck server in /dev
+        _, devs = self.c.call("qnx_list_devices")
+        self.assertIn("mcp-stuck", [d["name"] for d in devs["entries"]])
+        # a program stuck on it times out instead of hanging the session
+        r, text = self.c.call("qnx_run", argv=["cat", "/dev/mcp-stuck"], timeout=1)
+        self.assertTrue(r["isError"])
         _, chain = self.c.call("qnx_blocked_on", pid=cat.pid)
         # cat queues behind the stuck request (SEND), or is being served (REPLY)
         self.assertIn(chain["chain"][0]["state"], ("SEND", "REPLY"))

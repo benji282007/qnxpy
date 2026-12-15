@@ -17,9 +17,12 @@ With it, an assistant can:
   `errno`, and see every write and `devctl` a program sent;
 - **run** the program under test against those mocks.
 
-Read-only unless you opt in: `--allow-write` enables writes, `devctl` with data, `MsgSend`,
+Read-only unless you opt in (reads can still have side effects on real drivers, such as
+consume-on-read devices; use mocks for anything you don't own): `--allow-write` enables writes, `devctl`, `MsgSend`,
 pulses and mocks; `--allow-exec` enables `qnx_run`. Mocks refuse to shadow an existing path.
-Every device call runs in a short-lived helper process with a timeout, so a misbehaving
+Every call that messages a device or service (`read`, `write`, `devctl`, `MsgSend`, pulses,
+the `stat`s behind `qnx_list_devices`) runs in a short-lived helper process with a timeout, and
+`qnx_run` abandons a program that outlives its timeout, so a misbehaving
 resource manager can't hang the session. (On QNX, while one thread of a process is
 REPLY-blocked, `fork()` in that process blocks too, so a helper thread is not enough.)
 
@@ -53,11 +56,13 @@ python3 mcp/mcp_session.py -- ssh -p 2222 root@localhost \
     < mcp/sessions/thermostat.calls
 ```
 
-## What an assistant found with it
+## Example: reproducing a fail-unsafe bug
 
-[`docs/results/mcp-session-x86_64.txt`](../docs/results/mcp-session-x86_64.txt) is a recorded
-session against `thermostat_v1`, the first release of the example thermostat, treated as a
-black box:
+`thermostat_v1` is the example thermostat as committed before qnx_mcp existed (commit
+a751c5c). [`sessions/thermostat.calls`](sessions/thermostat.calls) is a scripted session of the
+tool calls an assistant makes to test it as a black box, and
+[`docs/results/mcp-session-x86_64.txt`](../docs/results/mcp-session-x86_64.txt) is its output on
+QEMU (only the server's own pid is replaced by a placeholder):
 
 1. It mocked `/dev/sensor` and `/dev/heater` and ran the binary. The heater rejected an
    unknown command, so it read the mock's log, decoded `0x80040542` as
@@ -71,6 +76,11 @@ The fix (`examples/thermostat.c`) parses strictly and treats any implausible rea
 fault: heater **off**, exit 5. Regression tests in `examples/test_thermostat.py` cover both
 builds, and the end of the same session verifies the fixed binary.
 
+**Why is it hung?** Read-only, with a client stuck on a server that never answers
+([output](../docs/results/mcp-blocked-on-x86_64.txt)), `qnx_blocked_on` reports:
+*"cat (132104214) sent a message that python3 (132091925) received but has not answered yet"*
+and *"python3 (132091925) is in NANOSLEEP"*.
+
 ## Tools
 
 | tool | needs | what it does |
@@ -81,11 +91,12 @@ builds, and the end of the same session verifies the fixed binary.
 | `qnx_processes` | | threads with state and the pid each blocked thread waits for |
 | `qnx_blocked_on` | | follows a process's SEND/REPLY chain and explains it |
 | `qnx_write` | `--allow-write` | `open()` + `write()` text or hex |
-| `qnx_devctl` | `--allow-write` to send data | `devctl()`, with the `dcmd` decoded |
+| `qnx_devctl` | `--allow-write` | `devctl()`, with the `dcmd` decoded (any devctl may change state, so all need the flag) |
 | `qnx_send`, `qnx_pulse` | `--allow-write` | `MsgSend` / pulse to a `name_attach` service |
-| `qnx_mock_start`, `_set`, `_log`, `_stop` | `--allow-write` | mock devices served by `MockDevice` |
+| `qnx_mock_start`, `_set`, `_stop` | `--allow-write` | mock devices served by `MockDevice`; bad handler input fails the request with `EIO` instead of killing the mock |
+| `qnx_mock_log` | (`clear` needs `--allow-write`) | what a program wrote and sent to a mock, and whether the mock is alive |
 | `qnx_run` | `--allow-exec` | run a program, capture exit code and output |
 
-Tests: `tests/test_mcp.py` (9) drives the server over stdio exactly like a client, including a
+Tests: `tests/test_mcp.py` (10) drives the server over stdio exactly like a client, including a
 deliberately stuck resource manager that `qnx_read` must time out on and `qnx_blocked_on` must
 name.

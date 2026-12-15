@@ -38,6 +38,7 @@ SERVER_INFO = {"name": "qnx-mcp", "version": qnxpy.__version__}
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 IO_TIMEOUT = 3.0                          # seconds before a device counts as stuck
 MAX_OUTPUT = 16384
+MAX_STRAGGLERS = 8                        # killed helpers still waiting on a stuck server
 
 
 class ToolError(Exception):
@@ -54,25 +55,19 @@ def _isolated(op, timeout, what):
     misbehaving resource manager could hang us. A thread is not enough: while
     any thread of a process is REPLY-blocked, fork() in that process blocks
     too, so one stuck read would freeze every later pidin/qnx_run. A helper
-    process can simply be killed (SIGKILL works on a REPLY-blocked process).
+    process is abandoned instead: it exits once the stuck server answers or dies.
     """
     _reap()
+    if len(_STRAGGLERS) >= MAX_STRAGGLERS:
+        raise ToolError("%d earlier device calls are still stuck on unresponsive servers; "
+                        "fix or kill those servers first (see qnx_processes)" % len(_STRAGGLERS))
     p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "--io-helper"],
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         out, err = p.communicate(json.dumps(op), timeout=timeout)
         r = subprocess.CompletedProcess(p.args, p.returncode, out, err)
     except subprocess.TimeoutExpired:
-        # Even SIGKILL is held off while the helper is REPLY-blocked on a
-        # resource manager (its channel asks for unblock pulses), so don't wait
-        # for it: it goes away once that server answers or dies.
-        p.kill()
-        for f in (p.stdin, p.stdout, p.stderr):
-            try:
-                f.close()
-            except Exception:
-                pass
-        _STRAGGLERS.append(p)
+        _abandon(p)
         raise ToolError("%s did not complete within %.1f s: the server has not replied "
                         "(the caller is REPLY- or SEND-blocked on it). Use qnx_processes / "
                         "qnx_blocked_on to see which process owns it." % (what, timeout))
@@ -90,6 +85,28 @@ def _isolated(op, timeout, what):
 
 
 _STRAGGLERS = []
+
+
+def _abandon(p):
+    """Kill p without waiting. A process REPLY-blocked on a resource manager
+    whose channel asks for unblock pulses only dies when that server answers
+    the unblock (or dies), so waiting here could hang the MCP session."""
+    p.kill()
+    for f in (p.stdin, p.stdout, p.stderr):
+        try:
+            if f:
+                f.close()
+        except Exception:
+            pass
+    _STRAGGLERS.append(p)
+
+
+def _clamp(v, lo, hi, default):
+    try:
+        v = float(v) if v is not None else default
+    except (TypeError, ValueError):
+        raise ToolError("expected a number, got %r" % (v,))
+    return min(max(v, lo), hi)
 
 
 def _reap():
@@ -113,6 +130,16 @@ def _io_helper():
                 res = {"written": os.write(fd, bytes.fromhex(op["data"]))}
             finally:
                 os.close(fd)
+        elif kind == "stat_dir":
+            res = {"entries": []}
+            for n in sorted(os.listdir(op["dir"])):
+                try:
+                    st = os.stat(os.path.join(op["dir"], n))
+                    m = st.st_mode & 0o170000
+                    kind_ = "char" if m == 0o020000 else "dir" if m == 0o040000 else "file"
+                    res["entries"].append({"name": n, "kind": kind_, "mode": oct(st.st_mode & 0o777)})
+                except OSError:
+                    res["entries"].append({"name": n, "kind": "?"})
         elif kind == "devctl":
             fd = os.open(op["path"], op["mode"])
             try:
@@ -201,30 +228,30 @@ class QnxTools:
                 "mocks": sorted(self.mocks)}
 
     def qnx_list_devices(self, args):
-        d = args.get("dir", "/dev")
+        d = str(args.get("dir", "/dev"))
+        # stat() is a message to each entry's server, so it runs in a helper;
+        # if one server is stuck, fall back to names from the path manager.
         try:
-            names = sorted(os.listdir(d))
-        except OSError as e:
-            raise _oserror(e, d)
-        out = []
-        for n in names:
-            p = os.path.join(d, n)
+            entries = _isolated({"op": "stat_dir", "dir": d}, 5.0, "listing %s" % d)["entries"]
+            note = None
+        except ToolError as e:
             try:
-                st = os.stat(p)
-                kind = ("char" if (st.st_mode & 0o170000) == 0o020000 else
-                        "dir" if (st.st_mode & 0o170000) == 0o040000 else "file")
-                out.append({"name": n, "kind": kind, "mode": oct(st.st_mode & 0o777),
-                            "mock": p in self.mocks})
-            except OSError:
-                out.append({"name": n, "kind": "?"})
-        return out
+                entries = [{"name": n, "kind": "?"} for n in sorted(os.listdir(d))]
+            except OSError as e2:
+                raise _oserror(e2, d)
+            note = "details unavailable: %s" % e
+        for e in entries:
+            e["mock"] = os.path.join(d, e["name"]) in self.mocks
+        res = {"dir": d, "entries": entries}
+        if note:
+            res["note"] = note
+        return res
 
     def qnx_read(self, args):
         path = args["path"]
-        n = int(args.get("max_bytes", 4096))
-
+        n = int(_clamp(args.get("max_bytes"), 1, MAX_OUTPUT, 4096))
         r = _isolated({"op": "read", "path": path, "n": n},
-                      float(args.get("timeout", IO_TIMEOUT)), "read(%s)" % path)
+                      _clamp(args.get("timeout"), 0.5, 60, IO_TIMEOUT), "read(%s)" % path)
         data = bytes.fromhex(r["data"])
         return {"path": path, "bytes": len(data), "text": _text(data)}
 
@@ -235,7 +262,7 @@ class QnxTools:
             rows = [r for r in rows if name in r["name"]]
         if args.get("blocked_only"):
             rows = [r for r in rows if r["state"] in ("SEND", "REPLY", "RECEIVE", "SEM", "MUTEX", "CONDVAR")]
-        return rows[:300]
+        return {"threads": rows[:300], "truncated": len(rows) > 300}
 
     def qnx_blocked_on(self, args):
         """Explain who a process is waiting for, following SEND/REPLY chains."""
@@ -264,13 +291,15 @@ class QnxTools:
                 break
             cur = target
         explain = []
+        def who(pid):
+            return "%s (%d)" % (by_pid[pid][0]["name"], pid) if pid in by_pid else str(pid)
         for c in chain:
             if c.get("state") == "REPLY":
-                explain.append("%s (%d) sent a message that %d received but has not answered yet"
-                               % (c["name"], c["pid"], c["waiting_for_pid"]))
+                explain.append("%s sent a message that %s received but has not answered yet"
+                               % (who(c["pid"]), who(c["waiting_for_pid"])))
             elif c.get("state") == "SEND":
-                explain.append("%s (%d) is waiting for %d to receive its message"
-                               % (c["name"], c["pid"], c["waiting_for_pid"]))
+                explain.append("%s is waiting for %s to receive its message"
+                               % (who(c["pid"]), who(c["waiting_for_pid"])))
             else:
                 explain.append("%s (%d) is in %s" % (c["name"], c["pid"], "/".join(c["states"])))
         return {"chain": chain, "explanation": explain}
@@ -285,22 +314,27 @@ class QnxTools:
         self._need("allow_write", "writing to devices")
         path, data = args["path"], _bytes_arg(args)
 
+        if len(data) > MAX_OUTPUT:
+            raise ToolError("at most %d bytes per write" % MAX_OUTPUT)
         r = _isolated({"op": "write", "path": path, "data": data.hex()},
-                      float(args.get("timeout", IO_TIMEOUT)), "write(%s)" % path)
+                      _clamp(args.get("timeout"), 0.5, 60, IO_TIMEOUT), "write(%s)" % path)
         return {"path": path, "written": r["written"], "of": len(data)}
 
     def qnx_devctl(self, args):
         dcmd = _int_arg(args["dcmd"]) & 0xFFFFFFFF
         info = _dcmd_info(dcmd)
-        if dcmd & 0x80000000:
-            self._need("allow_write", "devctl commands that send data")
-        path, data = args["path"], _bytes_arg(args)
-        size = int(args.get("size", 0))
+        # The direction bits are a convention, not a promise: any devctl can
+        # change device state, so all of them need --allow-write.
+        self._need("allow_write", "devctl")
+        path = args["path"]
+        data = _bytes_arg(args) if dcmd & 0x80000000 else b""
+        size = int(_clamp(args.get("size"), 0, MAX_OUTPUT, 0))
+        if len(data) > MAX_OUTPUT:
+            raise ToolError("at most %d bytes of devctl data" % MAX_OUTPUT)
         mode = os.O_RDWR if dcmd & 0x80000000 else os.O_RDONLY
-
         r = _isolated({"op": "devctl", "path": path, "mode": mode, "dcmd": dcmd,
                        "data": data.hex(), "size": size},
-                      float(args.get("timeout", IO_TIMEOUT)), "devctl(%s)" % path)
+                      _clamp(args.get("timeout"), 0.5, 60, IO_TIMEOUT), "devctl(%s)" % path)
         ret, out = r["ret"], bytes.fromhex(r["data"])
         info.update({"path": path, "dev_info": ret, "returned_hex": out.hex(),
                      "returned_text": _text(out.rstrip(b"\0"))})
@@ -309,9 +343,11 @@ class QnxTools:
     def qnx_send(self, args):
         self._need("allow_write", "MsgSend")
         name, data = args["name"], _bytes_arg(args)
+        if len(data) > MAX_OUTPUT:
+            raise ToolError("at most %d bytes per message" % MAX_OUTPUT)
         r = _isolated({"op": "send", "name": name, "data": data.hex(),
-                       "reply_size": int(args.get("reply_size", 4096))},
-                      float(args.get("timeout", IO_TIMEOUT)), "MsgSend(%s)" % name)
+                       "reply_size": int(_clamp(args.get("reply_size"), 0, MAX_OUTPUT, 4096))},
+                      _clamp(args.get("timeout"), 0.5, 60, IO_TIMEOUT), "MsgSend(%s)" % name)
         st, out = r["status"], bytes.fromhex(r["data"])
         n = st if 0 <= st <= len(out) else len(out)
         return {"name": name, "status": st, "reply_text": _text(out[:n].rstrip(b"\0")),
@@ -338,10 +374,19 @@ class QnxTools:
             raise ToolError("mock devices must live under /dev/")
         if path in self.mocks:
             raise ToolError("%s is already mocked" % path)
-        if os.path.exists(path):
+        read = args.get("read", "")
+        if not isinstance(read, str):
+            raise ToolError("read must be a string")
+        # listdir asks the path manager; stat() would message the device itself
+        d, base = os.path.split(path)
+        try:
+            exists = base in os.listdir(d)
+        except OSError:
+            exists = False
+        if exists:
             raise ToolError("%s already exists: refusing to shadow a real device" % path)
         try:
-            m = MockDevice(path, read=args.get("read", ""))
+            m = MockDevice(path, read=read)
         except OSError as e:
             raise _oserror(e, path)
         for k in args.get("accept_devctl", []):
@@ -350,19 +395,31 @@ class QnxTools:
         return {"path": path, "read": m.read, "accept_devctl": ["0x%08x" % k for k in m.devctl]}
 
     def qnx_mock_set(self, args):
+        self._need("allow_write", "mock devices")
         m = self._mock(args["path"])
         if "read" in args:
+            if not isinstance(args["read"], str):
+                raise ToolError("read must be a string")
             m.read = args["read"]
         if "fail_errno" in args:
             e = args["fail_errno"]
-            m.fail = None if e in (None, 0, "") else (getattr(errno, e) if isinstance(e, str) else int(e))
+            if e in (None, 0, ""):
+                m.fail = None
+            else:
+                code = e if isinstance(e, int) else {v: k for k, v in errno.errorcode.items()}.get(str(e).upper())
+                if code not in errno.errorcode:
+                    raise ToolError("unknown errno %r (use a name such as EIO, or a number)" % (e,))
+                m.fail = code
         for k in args.get("accept_devctl", []):
             m.devctl[_int_arg(k) & 0xFFFFFFFF] = None
         return {"path": m.path, "read": m.read, "fail": m.fail}
 
     def qnx_mock_log(self, args):
         m = self._mock(args["path"])
-        log = {"path": m.path,
+        if args.get("clear"):
+            self._need("allow_write", "clearing a mock's log")
+        log = {"path": m.path, "alive": m.alive,
+               "handler_errors": [repr(e) for e in m.handler_errors],
                "writes": [_text(w) for w in m.writes],
                "devctls": [dict(_dcmd_info(c), data_hex=d.hex()) for c, d in m.devctls]}
         if args.get("clear"):
@@ -371,6 +428,7 @@ class QnxTools:
         return log
 
     def qnx_mock_stop(self, args):
+        self._need("allow_write", "mock devices")
         m = self._mock(args["path"])
         m.close()
         del self.mocks[args["path"]]
@@ -382,15 +440,23 @@ class QnxTools:
         argv = args["argv"]
         if not isinstance(argv, list) or not argv:
             raise ToolError("argv must be a non-empty list")
+        timeout = _clamp(args.get("timeout"), 0.5, 120, 10)
+        _reap()
+        if len(_STRAGGLERS) >= MAX_STRAGGLERS:
+            raise ToolError("too many earlier calls are stuck on unresponsive servers")
         try:
-            r = subprocess.run([str(a) for a in argv], capture_output=True, text=True,
-                               timeout=float(args.get("timeout", 10)))
-        except subprocess.TimeoutExpired:
-            raise ToolError("%s did not finish within the timeout" % argv[0])
+            p = subprocess.Popen([str(a) for a in argv], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         except OSError as e:
             raise _oserror(e, argv[0])
-        return {"exit_code": r.returncode, "stdout": r.stdout[-MAX_OUTPUT:],
-                "stderr": r.stderr[-MAX_OUTPUT:]}
+        try:
+            out, err = p.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            _abandon(p)                    # it may be REPLY-blocked: don't wait for it
+            raise ToolError("%s did not finish within %.1f s (it may be blocked on a server; "
+                            "see qnx_processes)" % (argv[0], timeout))
+        dec = lambda b: b[-MAX_OUTPUT:].decode("utf-8", "replace")
+        return {"exit_code": p.returncode, "stdout": dec(out), "stderr": dec(err)}
 
     def close(self):
         for m in list(self.mocks.values()):
@@ -423,7 +489,7 @@ TOOLS = [
      _obj({"path": S, "data": S, "data_hex": S, "timeout": N}, ["path"]), False),
     ("qnx_devctl", "devctl() on a device. dcmd is an int or 0x string (__DIOT/__DIOF encoding: "
      "0x80000000=to device, 0x40000000=from device, size<<16, class<<8, cmd). "
-     "Sending data needs --allow-write.",
+     "Needs --allow-write (any devctl may change device state).",
      _obj({"path": S, "dcmd": {"type": ["integer", "string"]}, "data": S, "data_hex": S,
            "size": I, "timeout": N}, ["path", "dcmd"]), False),
     ("qnx_send", "MsgSend to a name_attach() service (name_open). Needs --allow-write.",
@@ -437,10 +503,10 @@ TOOLS = [
     ("qnx_mock_set", "Change a mock: new read content, fail_errno (e.g. 'EIO', or null to stop failing), "
      "more accepted dcmds.",
      _obj({"path": S, "read": S, "fail_errno": {"type": ["string", "integer", "null"]},
-           "accept_devctl": {"type": "array", "items": {"type": ["integer", "string"]}}}, ["path"]), True),
-    ("qnx_mock_log", "What programs wrote and which devctls they sent to a mock (optionally clear it).",
+           "accept_devctl": {"type": "array", "items": {"type": ["integer", "string"]}}}, ["path"]), False),
+    ("qnx_mock_log", "What programs wrote and which devctls they sent to a mock (clear needs --allow-write).",
      _obj({"path": S, "clear": {"type": "boolean"}}, ["path"]), True),
-    ("qnx_mock_stop", "Remove a mock device.", _obj({"path": S}, ["path"]), True),
+    ("qnx_mock_stop", "Remove a mock device. Needs --allow-write.", _obj({"path": S}, ["path"]), "destructive"),
     ("qnx_run", "Run a program on the target and capture its output. Needs --allow-exec.",
      _obj({"argv": {"type": "array", "items": S}, "timeout": N}, ["argv"]), False),
 ]
@@ -463,8 +529,11 @@ class Server:
     def tool_list(self):
         res = []
         for name, desc, schema, read_only in TOOLS:
+            ann = {"readOnlyHint": read_only is True}
+            if read_only == "destructive":
+                ann["destructiveHint"] = True
             res.append({"name": name, "description": desc, "inputSchema": schema,
-                        "annotations": {"readOnlyHint": read_only}})
+                        "annotations": ann})
         return res
 
     def handle(self, req):
@@ -489,12 +558,15 @@ class Server:
             if fn is None:
                 raise JsonRpcError(-32602, "unknown tool: %s" % name)
             try:
-                result = fn(params.get("arguments") or {})
+                args = params.get("arguments") or {}
+                if not isinstance(args, dict):
+                    raise ToolError("arguments must be an object")
+                result = fn(args)
                 return {"content": [{"type": "text", "text": json.dumps(result, indent=1)}],
-                        "structuredContent": result if isinstance(result, dict) else {"items": result},
-                        "isError": False}
-            except (ToolError, KeyError, ValueError, TypeError) as e:
-                msg = "missing argument %s" % e if isinstance(e, KeyError) else str(e)
+                        "structuredContent": result, "isError": False}
+            except Exception as e:       # every tool failure is a tool result, per MCP
+                msg = ("missing argument %s" % e if isinstance(e, KeyError) else
+                       str(e) if isinstance(e, ToolError) else "%s: %s" % (type(e).__name__, e))
                 return {"content": [{"type": "text", "text": msg}], "isError": True}
         raise JsonRpcError(-32601, "method not found: %s" % method)
 
@@ -508,6 +580,10 @@ class Server:
             except ValueError:
                 self.send({"jsonrpc": "2.0", "id": None,
                            "error": {"code": -32700, "message": "parse error"}})
+                continue
+            if not isinstance(req, dict):
+                self.send({"jsonrpc": "2.0", "id": None,
+                           "error": {"code": -32600, "message": "invalid request (batches are not supported)"}})
                 continue
             if "id" not in req:          # notification (e.g. notifications/initialized)
                 continue

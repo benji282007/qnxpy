@@ -403,10 +403,10 @@ The C binary was not modified, recompiled or linked against anything. It just op
 
 ## 7. Let an AI assistant test the target (5 min)
 
-The two `_v1`/fail-safe tests above exist because an AI assistant found a bug. `qnx_mcp.py` is
+The two `_v1`/fail-safe tests above cover a real bug in the first thermostat. `qnx_mcp.py` is
 a [Model Context Protocol](https://modelcontextprotocol.io) server built on qnxpy: it gives an
 assistant tools to read devices, send `devctl`s, see blocking states, **create mock devices**
-and run programs, all on the live target. First replay the assistant's session without an
+and run programs, all on the live target. First replay a scripted session without an
 assistant. `mcp_session.py` is a tiny MCP client that sends the tool calls listed in
 `thermostat.calls`, exactly as Claude or Cursor would:
 

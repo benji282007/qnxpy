@@ -28,6 +28,7 @@ class MockDevice:
         self.devctl = {}
         self.writes = []
         self.devctls = []
+        self.handler_errors = []
         self._rm = qnxpy.ResMgr(path, mode, devctl=True)
         self._stop = False
         self._error = None
@@ -40,9 +41,18 @@ class MockDevice:
             while not self._stop:
                 req = self._rm.wait(0.1)
                 if req is not None:
-                    self._handle(req)
+                    try:
+                        self._handle(req)
+                    except Exception as e:  # a bad handler must not kill the device
+                        self.handler_errors.append(e)
+                        if req.pending:
+                            req.error(5)    # EIO
         except BaseException as e:          # surfaced by close()
             self._error = e
+
+    @property
+    def alive(self):
+        return self._t is not None and self._t.is_alive()
 
     def _handle(self, req):
         if self.fail is not None:

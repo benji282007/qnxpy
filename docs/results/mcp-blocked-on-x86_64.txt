@@ -1,0 +1,6 @@
+# Read-only qnx_mcp (no flags), QNX 8.0.0 x86_64 under QEMU. A resource manager at /dev/stuck
+# never answers; `cat /dev/stuck` hangs. Unedited output.
+>>> qnx_processes {"blocked_only": true, "name": "cat"}
+<<< {"threads": [{"pid": 132104214, "tid": 1, "name": "cat", "state": "REPLY", "blocked_on": "132091925"}], "truncated": false}
+>>> qnx_blocked_on {"pid": 132104214}
+<<< {"chain": [{"pid": 132104214, "name": "cat", "tid": 1, "state": "REPLY", "waiting_for_pid": 132091925}, {"pid": 132091925, "name": "python3", "states": ["NANOSLEEP"]}], "explanation": ["cat (132104214) sent a message that python3 (132091925) received but has not answered yet", "python3 (132091925) is in NANOSLEEP"]}
