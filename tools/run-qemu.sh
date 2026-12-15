@@ -1,6 +1,6 @@
 #!/bin/bash
 # Boot a mkqnximage x86_64 QEMU image without KVM (works on Apple Silicon via TCG).
-#   QNX_IMG=path/to/output ./run-qemu.sh          ssh -p 2222 root@localhost
+#   QNX_IMG=path/to/output tools/run-qemu.sh          ssh -p 2222 root@localhost
 # -snapshot: disk writes are discarded when QEMU exits.
 O=${QNX_IMG:-./output}
 exec qemu-system-x86_64 -snapshot -cpu max -smp 4 -m 2G -accel tcg,thread=multi \

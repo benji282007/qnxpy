@@ -1,0 +1,4 @@
+# MicroPython thread tests on Linux x86_64 (standard variant) WITH the QNX patches applied: no regression.
+27 tests performed (142 individual testcases)
+27 tests passed
+6 tests skipped: thread/mutate_instance.py thread/mutate_list.py thread/mutate_set.py thread/disable_irq.py thread/mutate_bytearray.py thread/mutate_dict.py

@@ -20,26 +20,34 @@ expects `POLLNVAL` after `close()`.
 # 1. Clone repos into a workspace
 mkdir -p workspace && cd workspace
 git clone https://github.com/micropython/micropython.git
-git clone https://github.com/benji282007/qnxpy.git          # QNX patches + optional `qnx` module
 git clone https://github.com/qnx-ports/build-files.git
 
-# 2. Apply the QNX patches and fetch the micropython-lib submodule
+# 2. Pin the tested upstream commit and fetch the micropython-lib submodule
 cd micropython
-git checkout $(cat ../qnxpy/micropython/UPSTREAM_COMMIT)
-git am ../qnxpy/micropython/patches/*.patch
+git checkout $(cat ../build-files/ports/micropython/UPSTREAM_COMMIT)
 git submodule update --init --depth 1 lib/micropython-lib
 cd ..
 
-# 3. Source QNX SDP 8 and build (both architectures)
+# 3. Source QNX SDP 8 and build (both architectures).
+#    `make` applies patches/*.patch to the MicroPython tree first (idempotent).
 source ~/qnx800/qnxsdp-env.sh
 cd build-files/ports/micropython
 make                       # or: make install, make micropython_tests
 ```
-Delete or move `workspace/qnxpy` to build plain MicroPython without the `qnx` module.
+
+To also build in the `qnx` message-passing module from
+[qnxpy](https://github.com/benji282007/qnxpy):
+```bash
+git clone https://github.com/benji282007/qnxpy.git ../../../qnxpy
+make MICROPY_USER_C_MODULES=$PWD/../../../qnxpy/micropython
+```
+
+The patches are being proposed upstream; once merged, the `patches/`
+directory can be dropped.
 
 ## Install and Run
 ```bash
-scp nto-x86_64-o/build/micropython <user>@<target>:/usr/local/bin/
+scp nto-x86_64-o/build/micropython <user>@<target>:/usr/local/bin/      # or: make install
 ssh <user>@<target> micropython -c "import sys; print(sys.platform)"    # -> qnx
 ```
 

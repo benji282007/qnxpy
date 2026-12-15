@@ -1,0 +1,26 @@
+# The QNX patches must not change MicroPython on Linux: apply them to the pinned
+# upstream commit, then build and run the unix port's thread and basics tests.
+name: micropython-patches-on-linux
+on: [push, pull_request]
+jobs:
+  linux-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch upstream MicroPython at the pinned commit
+        run: |
+          git init mp && cd mp
+          git remote add origin https://github.com/micropython/micropython.git
+          git fetch --depth 1 origin "$(cat ../ports/micropython/UPSTREAM_COMMIT)"
+          git checkout FETCH_HEAD
+          git submodule update --init --depth 1 lib/micropython-lib
+      - name: Apply QNX patches
+        run: cd mp && git apply --check ../ports/micropython/patches/*.patch && git apply ../ports/micropython/patches/*.patch
+      - name: Build unix port (standard variant)
+        run: |
+          sudo apt-get update && sudo apt-get install -y libffi-dev pkg-config
+          make -C mp/mpy-cross -j"$(nproc)"
+          make -C mp/ports/unix -j"$(nproc)" submodules
+          make -C mp/ports/unix -j"$(nproc)"
+      - name: Run thread and basics tests
+        run: cd mp/tests && ./run-tests.py -j"$(nproc)" -d thread basics

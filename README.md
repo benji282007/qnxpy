@@ -2,6 +2,8 @@
 
 **Write a QNX device in 20 lines of Python, and existing C programs can't tell the difference.**
 
+[Codelab](docs/codelab.md) · [Results](docs/results) · [MicroPython port](ports/micropython) · [API](#api) · [Limitations](#limitations)
+
 qnxpy brings QNX Neutrino's native IPC to Python: **message passing**
 (`MsgSend`/`MsgReceive`/`MsgReply`), **pulses**, **`name_attach`/`name_open`**, and
 **resource managers**. A Python script can own a path such as `/dev/sensor`.
@@ -12,7 +14,10 @@ It ships in two forms that share one C core:
 | | for | size | `/dev/sensor` online after launch |
 |---|---|---|---|
 | **`qnxpy`**: CPython extension | the CPython 3.13 that ships with QNX SDP 8.0 | 52 KiB `.so` | 110 ms |
-| **`qnx`**: MicroPython module + **first MicroPython port for QNX** | small targets, fast start, fixed heap | 518 KiB total interpreter | **25 ms** |
+| **`qnx`**: MicroPython module + a **MicroPython port for QNX**¹ | small targets, fast start, fixed heap | 518 KiB total interpreter | **25 ms** |
+
+<sub>Measured under QEMU TCG emulation. Most of the 110 ms is CPython's own startup (109 ms for
+`python3 -c pass`); qnxpy's import costs single-digit ms. ¹ We found no earlier public MicroPython port for QNX.</sub>
 
 ```python
 # examples/sensor.py: runs unchanged on CPython and MicroPython
@@ -46,7 +51,7 @@ crw-rw-rw-  1 root root 0,   1 2026-12-15 03:21 /dev/sensor
 25.75
 # echo bogus > /dev/sensor; echo $?
 1                                              <- write() failed with EINVAL
-# kill -9 %1; ls /dev/sensor
+# slay -s KILL -f python3; ls /dev/sensor
 ls: /dev/sensor: No such file or directory     <- the kernel cleaned up the path
 ```
 
@@ -55,8 +60,8 @@ ls: /dev/sensor: No such file or directory     <- the kernel cleaned up the path
 QNX systems are built from processes that talk by message passing, and devices
 are resource managers. Writing a resource manager in C means `resmgr_attach`,
 `iofunc_*` defaults, a dispatch loop, offset bookkeeping and IOV replies. The exact same sensor in C is
-**88 lines** ([examples/sensor_c.c](examples/sensor_c.c)); in Python it's **16**, and it
-behaves the same. So you can:
+**88 lines of code** ([examples/sensor_c.c](examples/sensor_c.c)); in Python it's **16**, and it
+behaves the same (counted by [tools/loc.py](tools/loc.py): no blanks or comments). So you can:
 
 - **Mock hardware for hardware-in-the-loop tests and CI.** A fake `/dev/can0`,
   `/dev/imu` or `/dev/gpio` in Python. The production C code under test opens and reads it
@@ -102,9 +107,10 @@ with `MsgReply`/`MsgError`. This has three consequences:
 - There's no Python inside a resmgr callback frame, and the GIL is released while waiting. Other
   Python threads keep running.
 - `open`, `close`, `stat`, `lseek` and permissions are handled by the standard `iofunc` layer in C.
-- If Python never answers a request, the client still gets unblocked. Asking for the next request
-  fails the previous one with `EIO`, and so does garbage-collecting a `Message`.
-  No client is ever stuck forever.
+- Forgotten answers don't strand clients. Asking for the next request fails the previous one with
+  `EIO`, and so does garbage-collecting an unanswered `Message`. If a client times out or gets a
+  signal while Python holds its message, the kernel's unblock pulse releases it with `EINTR`, and
+  a late `reply()` just returns `False`. A handler that never returns still blocks its client.
 
 `src/qnxpy_core.c` is plain C with no Python headers. That's why the same core drives both
 interpreters, and why a Lua or Rust binding could reuse it.
@@ -126,18 +132,23 @@ The raw output is in [docs/results](docs/results).
 | Python client → C server | 46 µs | 72 µs |
 | C client → **CPython** server | 63 µs | 91 µs |
 
-A MicroPython server adds about 9 µs to the C baseline (emulated).
+A MicroPython server adds about 9 µs to the C baseline, CPython about 35 µs (emulated).
+(`bench.py` also prints a same-process Python→Python row, 26 µs; it's lower than C→C only because
+client and server share one process, so it isn't comparable.)
 
 **The same `sensor.py` under each interpreter:**
 
-| | launch → `/dev/sensor` exists | code | data |
-|---|---|---|---|
-| CPython 3.13 + qnxpy | 110 ms | 6.9 MB | 4.8 MB |
-| MicroPython + qnx | **25 ms** | **2.0 MB** | **2.3 MB** |
+| | launch → `/dev/sensor` exists | code | data | total |
+|---|---|---|---|---|
+| CPython 3.13 + qnxpy | 110 ms | 6.9 MB | 4.8 MB | 11.6 MB |
+| MicroPython + qnx | **25 ms** | **2.0 MB** | **2.3 MB** | **4.3 MB** |
 
 **Tests, all run on the QNX target:**
 
-- `tests/test_qnxpy.py`, **25/25**:
+All 41 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run verbatim
+([transcript](docs/results/codelab-walkthrough-x86_64.txt)).
+
+- `tests/test_qnxpy.py`, **30**:
   - send, receive, reply and error
   - truncation, and large messages (200 KB via `MsgRead`)
   - pulses and timeouts
@@ -145,30 +156,38 @@ A MicroPython server adds about 9 µs to the C baseline (emulated).
   - an unmodified C client and C pulses into Python
   - resmgr behaviour: `cat`, partial reads and writes, errno propagation, stale-request refusal
   - open/close events, mode and stat, and `kill -9` cleanup
-- `tests/test_micropython.py`, **6/6**: CPython, C and MicroPython talking to each other in every direction.
+  - client timeout against a held message, replies to vanished senders, raw `send`, zero-byte write ack
+- `tests/test_micropython.py`, **7**: CPython, C and MicroPython talking to each other in every direction.
+- `examples/test_thermostat.py`, **4**: an unmodified C program tested against a mocked `/dev` device.
 - **MicroPython's own upstream test-suite on QNX: 937/938 test files**
   (28,397 test cases; 126 skipped for optional features that aren't built). The one failure is
   covered under [Limitations](#limitations).
 
 ## The MicroPython port
 
-To our knowledge this is the first MicroPython build for QNX. It's a small, upstreamable patch set
-([micropython/patches](micropython/patches)) against `micropython/micropython`
-(commit in [UPSTREAM_COMMIT](micropython/UPSTREAM_COMMIT)):
+We found no earlier public MicroPython port for QNX. It's two small, upstreamable patches
+([ports/micropython/patches](ports/micropython/patches)) against
+[micropython/micropython](https://github.com/micropython/micropython)
+(commit in [UPSTREAM_COMMIT](ports/micropython/UPSTREAM_COMMIT)):
 
 1. `sys.platform == "qnx"`. QNX's `struct dirent` has no `d_type`, so the patch doesn't assume it.
 2. A `qnx` variant of the unix port:
    - QNX's `POLL*` bit values differ from Linux's, so the POSIX poll fast-path is off.
    - Features that need libraries QNX doesn't ship are disabled: ffi, ssl, btree, fat/lfs.
    - pthreads live in libc, and `-lsocket` is added.
+   - Ctrl-C is delivered synchronously (`MICROPY_ASYNC_KBD_INTR=0`): blocking kernel calls return
+     `EINTR` and the exception is raised there, never by longjmp out of a signal handler.
 3. **A real portability bug fix.** MicroPython's unix `_thread` locks used `pthread_mutex`, relying on
    Linux tolerating unlock from a non-owner thread. QNX mutexes are owner-checked: they fail with
    `EDEADLK`/`EPERM`, which broke `thread_lock5.py` and `thread_heap_lock.py`. On QNX, locks now
    use semaphores, which have no owner, just like Python locks. The Linux thread tests still pass
-   (27/27).
+   (27/27, [output](docs/results/micropython-linux-thread-tests.txt)).
 
-There's also a qnx-ports build-files recipe in [ports/micropython](ports/micropython). It builds
-both architectures with QNX's standard recursive make and stages the upstream tests for the target.
+[ports/micropython](ports/micropython) is a recipe in the layout of QNX's
+[qnx-ports/build-files](https://github.com/qnx-ports/build-files). It applies the patches,
+builds both architectures with QNX's recursive make, and stages the upstream tests for the target.
+Building the `qnx` module in is opt-in (`MICROPY_USER_C_MODULES=`), so the recipe also produces a
+plain MicroPython.
 
 ## Quick start
 
@@ -185,14 +204,15 @@ Make a QEMU target with Python included, then boot it:
 
 ```bash
 mkqnximage --type=qemu --arch=x86_64 --python=yes --data-size=600 --data-inodes=60000 --build
-# or use ./run-qemu.sh (Apple Silicon / generic QEMU launcher, ssh on localhost:2222)
+# or QNX_IMG=output tools/run-qemu.sh (Apple Silicon / generic QEMU launcher, ssh on localhost:2222)
 ```
 
 Copy the files over and run the tests on the target:
 
 ```bash
-scp build/x86_64/* examples/*.py tests/*.py tools/bench.py root@<target>:/tmp/qnxpy/
-ssh root@<target> 'cd /tmp/qnxpy && PYTHONPATH=. python3 -m unittest -v test_qnxpy test_micropython'
+ssh root@<target> mkdir -p /tmp/qnxpy
+scp build/x86_64/* examples/* tests/*.py tools/bench.py tools/loc.py demo.sh root@<target>:/tmp/qnxpy/
+ssh root@<target> 'cd /tmp/qnxpy && PYTHONPATH=. python3 -m unittest -v test_qnxpy test_micropython test_thermostat'
 ssh root@<target> 'cd /tmp/qnxpy && PYTHONPATH=. python3 bench.py'
 ```
 
@@ -219,12 +239,14 @@ for m in ch: ...                     # receive forever
 m.data, m.pid, m.type                # bytes, sender pid, first 16 bits
 m.reply(b"...", status=None)         # MsgReply; client's MsgSend() returns status (default len)
 m.error(errno.EBUSY)                 # MsgError; client's MsgSend() fails with that errno
+                                     # both return False if the sender is already gone
 p.code, p.value                      # Pulse
 
 # --- clients ---
 c = qnxpy.open("my-service")         # name_open()
 c = qnxpy.connect(pid, chid)         # ConnectAttach()
-reply = c.send(b"...", reply_size=4096, timeout=None)   # MsgSend
+reply = c.send(b"...", reply_size=4096, timeout=None)   # MsgSend; reply cut to status bytes
+status, buf = c.send(b"...", raw=True)                   # for C servers that reply EOK + data
 c.pulse(code, value)                 # MsgSendPulse, code 0..127
 
 # --- resource managers ---
@@ -250,7 +272,13 @@ signals into Python exceptions (Ctrl-C works).
   message and isn't deterministic: CPython has GC and the GIL, and MicroPython has GC pauses.
   Use it to mock, prototype, test and glue, and keep hard-real-time loops in C.
 - **One request at a time per `ResMgr`.** `wait()` must be called from one thread only. If you
-  need concurrency, answer quickly or use several resource managers.
+  need concurrency, answer quickly or use several resource managers. With `events=True`, if
+  several fds close inside one dispatch only the last close event is reported (`open_count` is exact).
+- **Size limits.** A `Channel` message larger than 4 KiB is fetched with `MsgRead` (tested at
+  200 KB). A single `write()` to a `ResMgr` is capped at 1 MiB per request (clients see a short
+  write and continue), and reads are bounded by the client's buffer.
+- **MicroPython `Channel` holds one message at a time.** Receiving the next message fails an
+  unanswered previous one with `EIO` (CPython can hold many).
 - **Only `read` and `write` reach Python.** `devctl`, `select`/`poll` notification, directories,
   `mmap` and `xtype` reads aren't supported yet; they get `ENOSYS` or the iofunc default.
 - **`ResMgr` needs root.** Registering a path needs `PROCMGR_AID_PATHSPACE`. The message-passing
@@ -258,7 +286,7 @@ signals into Python exceptions (Ctrl-C works).
 - **Watch out for self-calls.** A process may `open()` its own path (we pass `_RESMGR_FLAG_SELF`), but only
   while another thread is running the `ResMgr` loop; otherwise it deadlocks.
 - **MicroPython blocks the VM.** Blocking calls stop the whole VM (MicroPython threads aren't
-  GIL-based here). Signals still interrupt them.
+  GIL-based here). Signals still interrupt them, and Ctrl-C raises `KeyboardInterrupt`.
 - **Not yet run on aarch64.** aarch64le binaries are built but not run on hardware or `qemu-virt`.
 - **One known MicroPython test failure.** `extmod/select_poll_basic.py` expects `POLLNVAL` on a closed fd from the
   generic poll path. This needs the POSIX poll fast-path, which needs remapping QNX's poll bits.
@@ -269,14 +297,18 @@ signals into Python exceptions (Ctrl-C works).
 src/qnxpy_core.[ch]    interpreter-independent resmgr core (deferred replies)
 src/qnxpy_cpython.c    CPython 3.13 extension: module `qnxpy`
 micropython/qnx/       MicroPython user C module: module `qnx`
-micropython/patches/   QNX patches for upstream MicroPython
-ports/micropython/     qnx-ports build-files recipe
+ports/micropython/     qnx-ports build-files recipe + the QNX patches for upstream MicroPython
 examples/              sensor.py, echo_server.py (both interpreters), sensor_c.c (same sensor in C),
                        qnxmsg.c (plain C client)
-tools/                 qnxbench.c (C server/client), bench.py
+tools/                 qnxbench.c + bench.py, loc.py, vm.sh / run-qemu.sh (VM helpers)
 tests/                 on-target tests (unittest; pytest isn't on the image)
 docs/                  codelab, recorded results
+demo.sh                the 3-minute demo, step by step
 ```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Bugs and ideas are welcome as GitHub issues.
 
 ## License
 
