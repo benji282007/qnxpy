@@ -24,6 +24,23 @@ unmodified C program will be tested against it, which is hardware-in-the-loop te
 - running the same code on CPython and MicroPython
 - letting an AI assistant test the target safely through MCP
 
+**Where you'll end up** (real output from the
+[committed walkthrough](results/codelab-walkthrough-x86_64.txt) on QNX 8.0):
+
+```console
+# cat /dev/hello                              # step 1: a path served by 5 lines of Python
+hello from Python
+# pidin -p 121384983 -F '%a %N %J %B'         # step 1: cat is REPLY-blocked on your Python pid
+     pid name               STATE          Blocked
+121384983 cat                REPLY          121372694
+# python3 -m unittest test_thermostat         # step 6: a real C program vs. mocked hardware
+Ran 7 tests in 1.742s
+OK
+```
+
+> **Already have a QNX 8.0 target with Python and SSH?** Skip step 0: copy the files over as in
+> step 0's last part and start at [step 1](#1-five-lines-devhello-5-min), about 30 minutes in all.
+
 **What you'll need:**
 
 | | |
