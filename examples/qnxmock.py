@@ -38,6 +38,7 @@ class MockDevice:
         self.devctls = []
         self.handler_errors = []
         self.log = []                       # evidence: one dict per request served
+        self.log_dropped = 0                # entries discarded beyond the last 10000
         self._rm = qnxpy.ResMgr(path, mode, devctl=True)
         self._stop = False
         self._error = None
@@ -72,7 +73,9 @@ class MockDevice:
         if req.kind == "devctl":
             entry["dcmd"] = "0x%08x" % (req.dcmd & 0xFFFFFFFF)
         self.log.append(entry)
-        del self.log[:-10000]
+        if len(self.log) > 10000:           # bounded, but never silently
+            self.log_dropped += len(self.log) - 10000
+            del self.log[:-10000]
         d = self.delay(req) if callable(self.delay) else self.delay
         if d:
             # The client stays REPLY-blocked meanwhile, exactly as with a slow
@@ -113,7 +116,8 @@ class MockDevice:
     def save_log(self, path):
         """Write every request this mock served (see `log`) as JSON evidence."""
         with open(path, "w") as f:
-            json.dump({"device": self.path, "requests": self.log}, f, indent=1)
+            json.dump({"device": self.path, "dropped_before": self.log_dropped,
+                       "requests": self.log}, f, indent=1)
 
     # -- lifecycle -------------------------------------------------------
     def close(self):
