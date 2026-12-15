@@ -16,3 +16,5 @@ micropython binary (incl. qnx module): 518 KiB
 qnxpy.so size: 52.2 KiB
 python3 startup: 109 ms bare, 118 ms with 'import qnxpy'
 {"footprint": {"CPython 3.13 + qnxpy": {"online_ms": 110, "code": "6872K", "data": "4760K"}, "MicroPython + qnx": {"online_ms": 25, "code": "1968K", "data": "2308K"}}, "rows": {"C client -> C server": {"n": 3000, "size": 64, "p50_us": 28.0, "p99_us": 42.0, "mean_us": 28.9, "min_us": 25.0}, "Python client -> C server": {"n": 3000, "size": 64, "p50_us": 46.0, "p99_us": 72.1, "mean_us": 47.0, "min_us": 43.0}, "C client -> Python server": {"n": 3000, "size": 64, "p50_us": 63.0, "p99_us": 91.1, "mean_us": 63.0, "min_us": 43.0}, "Python -> Python (same process)": {"n": 3000, "size": 64, "p50_us": 26.0, "p99_us": 47.0, "mean_us": 26.6, "min_us": 23.0}, "C client -> MicroPython server": {"n": 3000, "size": 64, "p50_us": 37.0, "p99_us": 59.0, "mean_us": 37.7, "min_us": 32.0}, "MicroPython client -> C server": {"p50_us": 37.0, "p99_us": 60.0, "mean_us": 37.964333333333336}}, "so_kib": 52.2, "startup_ms": [109, 118]}
+
+# Dec 15: rebuilt with MicroPython patch 0004 (closed-socket POLLNVAL): micropython binary 522 KiB (534680 bytes).

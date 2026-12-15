@@ -20,7 +20,7 @@ It ships in two forms that share one C core:
 | | for | size | `/dev/sensor` online after launch |
 |---|---|---|---|
 | **`qnxpy`**: CPython extension | the CPython 3.13 that ships with QNX SDP 8.0 | 52 KiB `.so` | 110 ms |
-| **`qnx`**: MicroPython module + a **MicroPython port for QNX**¹ | small targets, fast start, fixed heap | 518 KiB total interpreter | **25 ms** |
+| **`qnx`**: MicroPython module + a **MicroPython port for QNX**¹ | small targets, fast start, fixed heap | 522 KiB total interpreter | **25 ms** |
 
 <sub>Measured under QEMU TCG emulation. Most of the 110 ms is CPython's own startup (109 ms for
 `python3 -c pass`); qnxpy's import costs single-digit ms. ¹ We found no earlier public MicroPython port for QNX.</sub>
