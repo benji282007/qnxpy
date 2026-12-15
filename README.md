@@ -6,6 +6,8 @@
 
 [Codelab](docs/codelab.md) · [Use it in CI](#use-it-in-a-test-rig-or-ci) · [AI assistants (MCP)](mcp) · [Results](docs/results) · [MicroPython port](ports/micropython) · [API](#api) · [Limitations](#limitations)
 
+![An 18-line Python script serves /dev/sensor; cat reads it like a C driver](docs/img/demo.gif)
+
 ![A qnxpy session on QNX 8.0: cat reads a Python device, errors propagate, cat is REPLY-blocked on Python, HIL tests pass, kill -9 removes the path](docs/img/session.svg)
 
 qnxpy brings QNX Neutrino's native IPC to Python: **message passing**
