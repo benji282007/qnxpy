@@ -4,6 +4,8 @@
 
 [Codelab](docs/codelab.md) · [Results](docs/results) · [MicroPython port](ports/micropython) · [API](#api) · [Limitations](#limitations)
 
+![A qnxpy session on QNX 8.0: cat reads a Python device, errors propagate, cat is REPLY-blocked on Python, HIL tests pass, kill -9 removes the path](docs/img/session.svg)
+
 qnxpy brings QNX Neutrino's native IPC to Python: **message passing**
 (`MsgSend`/`MsgReceive`/`MsgReply`), **pulses**, **`name_attach`/`name_open`**, and
 **resource managers**. A Python script can own a path such as `/dev/sensor`.
@@ -293,7 +295,9 @@ Every blocking call releases the GIL, honours `timeout=` (the kernel's `TimerTim
 dispatch layer's timeout for `ResMgr`), and turns signals into Python exceptions (Ctrl-C works).
 
 `examples/qnxmock.py` adds `MockDevice(path, read=...)` on top, for tests: `.read`, `.fail`,
-`.devctl[dcmd]`, `.writes` and `.devctls` (CPython).
+`.devctl[dcmd]`, `.writes` and `.devctls`. It's one pure-Python file: install it next to
+`qnxpy.so`. It's CPython-only because it uses `threading`; its server thread checks for
+`close()` every 100 ms.
 
 ## Limitations
 
@@ -324,6 +328,12 @@ dispatch layer's timeout for `ResMgr`), and turns signals into Python exceptions
 - **Not yet run on aarch64.** aarch64le binaries are built but not run on hardware or `qemu-virt`.
 - **One known MicroPython test failure.** `extmod/select_poll_basic.py` expects `POLLNVAL` on a closed fd from the
   generic poll path. This needs the POSIX poll fast-path, which needs remapping QNX's poll bits.
+
+## FAQ
+
+**Is there an AI part?** No, by design. qnxpy is infrastructure: it makes QNX's native IPC
+reachable from the language most test, tooling and ML code is already written in. Everything here
+runs offline on the target at zero cost.
 
 ## Repository layout
 
