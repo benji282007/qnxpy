@@ -1,0 +1,89 @@
+# QNX 8.0 on QEMU raspi4b (Cortex-A72 x4), image from tools/rpi4/make-image.sh, console log unedited.
+# Run: tools/rpi4/boot-qemu.sh <dir>   Date: 2026-12-15
+fdt_boot_option 0x00000001
+fdt blob is located at 0x08000000 with the size of 20492
+Hypervisor support disabled
+MMU: 16-bit ASID 44-bit PA TCR_EL1=00000014b5183519
+GICv2: 224 interrupts
+GICv2: routing SPIs to gic cpu 0
+cpu0: MPIDR=0000000080000000
+cpu0: MIDR=410fd083 Cortex-A72 r0p3
+cpu0: DCZID_EL0=0x0000000000000004 (64 bytes)
+cpu0: CWG=4 ERG=4 Dminline=4 Iminline=4 PIPT
+cpu0: CLIDR=0x000000000a200023 LoUU=1 LoC=2 LoUIS=1
+cpu0: L1 Icache 48K linesz=64 set/way=256/3
+cpu0: L1 Dcache 32K linesz=64 set/way=128/4
+cpu0: L2 Unified 1024K linesz=64 set/way=1024/16
+cpu0: GICv2 cpu interface 0
+genet0, ivec idx 0 == 189
+genet0, ivec idx 1 == 190
+Loading IFS...done
+cpu1: MPIDR=0000000080000001
+cpu1: MIDR=410fd083 Cortex-A72 r0p3
+cpu1: DCZID_EL0=0x0000000000000004 (64 bytes)
+cpu1: CWG=4 ERG=4 Dminline=4 Iminline=4 PIPT
+cpu1: CLIDR=0x000000000a200023 LoUU=1 LoC=2 LoUIS=1
+cpu1: L1 Icache 48K linesz=64 set/way=256/3
+cpu1: L1 Dcache 32K linesz=64 set/way=128/4
+cpu1: L2 Unified 1024K linesz=64 set/way=1024/16
+cpu1: GICv2 cpu interface 1
+cpu2: MPIDR=0000000080000002
+cpu2: MIDR=410fd083 Cortex-A72 r0p3
+cpu2: DCZID_EL0=0x0000000000000004 (64 bytes)
+cpu2: CWG=4 ERG=4 Dminline=4 Iminline=4 PIPT
+cpu2: CLIDR=0x000000000a200023 LoUU=1 LoC=2 LoUIS=1
+cpu2: L1 Icache 48K linesz=64 set/way=256/3
+cpu2: L1 Dcache 32K linesz=64 set/way=128/4
+cpu2: L2 Unified 1024K linesz=64 set/way=1024/16
+cpu2: GICv2 cpu interface 2
+cpu3: MPIDR=0000000080000003
+cpu3: MIDR=410fd083 Cortex-A72 r0p3
+cpu3: DCZID_EL0=0x0000000000000004 (64 bytes)
+cpu3: CWG=4 ERG=4 Dminline=4 Iminline=4 PIPT
+cpu3: CLIDR=0x000000000a200023 LoUU=1 LoC=2 LoUIS=1
+cpu3: L1 Icache 48K linesz=64 set/way=256/3
+cpu3: L1 Dcache 32K linesz=64 set/way=128/4
+cpu3: L2 Unified 1024K linesz=64 set/way=1024/16
+cpu3: GICv2 cpu interface 3
+Header size=0x000000f0, Total Size=0x00001108, Version=2.0, #Cpu=4, Type=4353
+Section:system_private offset:0x00000b58 size:0x00000060
+Section:qtime offset:0x00000370 size:0x00000068
+Section:callout offset:0x000000f0 size:0x00000068
+Section:cpuinfo offset:0x000003d8 size:0x00000080 elsize:0x00000020
+Section:cacheattr offset:0x000010c8 size:0x00000040 elsize:0x00000020
+Section:asinfo offset:0x00000e28 size:0x00000180 elsize:0x00000018
+Section:hwinfo offset:0x00000d20 size:0x00000108
+Section:typed_strings offset:0x00000bc0 size:0x00000058
+Section:strings offset:0x00000c18 size:0x00000108
+Section:intrinfo offset:0x00000fa8 size:0x00000120 elsize:0x00000060
+Section:smp offset:0x00000358 size:0x00000018
+Section:hypinfo offset:0x00000bb8 size:0x00000008
+Section:cluster offset:0x00001108 size:0x00000000 elsize:0x00000010
+Section:gic_map offset:0x00000030
+Section:gicr_map offset:0x00000034
+Section:idreg_dump offset:0x00000038
+
+System page at phys:0000000000015000 user:ffffff8040208000 kern:ffffff8040204000
+Starting next program at vffffff80600784d0
+syspage::hypinfo::flags=0x00000000
+Welcome to QNX 8.0.0 on RaspberryPi4B
+== qnxpy aarch64 smoke test on QNX 8.0.0 RaspberryPi4B
+PASS  micropython runs, sys.platform
+PASS  sensor.py: cat /dev/sensor
+PASS  sensor.py: write then read
+PASS  sensor.py: bad write gives EINVAL
+PASS  kill -9 removes /dev/sensor
+PASS  C MsgSend -> MicroPython server
+PASS  C pulse stops the server (exit)
+PASS  MicroPython client <-> server, 100 KB, error
+PASS  GC while a thread is REPLY-blocked
+PASS  dropped message answered with EIO
+PASS  HIL: thermostat 18.0 -> HEAT_ON
+PASS  HIL: heater got devctl on
+PASS  HIL: garbage -> FAULT, exit 5
+PASS  HIL: heater switched off
+PASS  HIL: old v1 build heats on garbage
+== aarch64 smoke: 15 passed, 0 failed
+ksh: No controlling tty (open /dev/tty: No such device or address)
+ksh: warning: won't have full job control
+# 

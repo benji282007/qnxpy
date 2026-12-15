@@ -277,7 +277,26 @@ manager in 20 lines of Python"**.
 **Developed and tested with:**
 - QNX SDP 8.0.0, using `qcc`/`ntox86_64-gcc`/`ntoaarch64-gcc` 12.2
 - CPython 3.13.7 (the one in the SDP), and MicroPython 1.30.0-preview
-- Targets: x86_64 under QEMU 11.1, run on the target. aarch64le cross-builds, but hasn't been run here.
+- Targets: x86_64 under QEMU 11.1 (all 60 tests). aarch64le: QNX's Raspberry Pi 4 BSP booted in
+  QEMU's `raspi4b` machine (4x Cortex-A72), 15 smoke checks pass
+  ([log](docs/results/smoke-aarch64le-rpi4-qemu.txt), [how](#aarch64-raspberry-pi-4-image)).
+
+### aarch64 (Raspberry Pi 4 image)
+
+QNX has no QEMU `virt` BSP for the free licence, so the aarch64 check uses QNX's **Raspberry Pi 4
+BSP** (Software Center: `com.qnx.qnx800.bsp.hw.raspberrypi_bcm2711_rpi4`) in QEMU's `raspi4b`
+machine, or on a real Pi 4. After `./build.sh` and `./build-micropython.sh`:
+
+```bash
+tools/rpi4/make-image.sh ~/qnx800/bsp/BSP_raspberrypi-bcm2711-rpi4_*.zip ~/rpi4-img   # in the SDP env
+tools/rpi4/boot-qemu.sh ~/rpi4-img                                                     # on the host
+```
+
+The image boots straight into [smoke.sh](tools/rpi4/smoke.sh) (15 checks, about a minute) and
+then a shell. The script swaps the BSP's startup script for a minimal one with no watchdog, since
+QEMU's watchdog resets the board. It also drops the SD, USB, network, I2C and GPIO drivers.
+QEMU passes a minimal [device tree](tools/rpi4/rpi4-qemu.dts) in `x0`, because QNX's startup uses
+0x100 (where the Pi firmware would put it) as its mailbox buffer.
 
 ## API
 
@@ -299,6 +318,8 @@ p.code, p.value                      # Pulse
 c = qnxpy.open("my-service")         # name_open()
 c = qnxpy.connect(pid, chid)         # ConnectAttach()
 reply = c.send(b"...", reply_size=4096, timeout=None)   # MsgSend; reply cut to status bytes
+# Named channels answer name_open()'s _IO_CONNECT for you, so as in C, a message's first 16 bits
+# (its type) must be above _IO_MAX (0x1FF) once it is as long as a connect header (~40 bytes).
 status, buf = c.send(b"...", raw=True)                   # for C servers that reply EOK + data
 c.pulse(code, value)                 # MsgSendPulse, code 0..127
 
@@ -355,7 +376,9 @@ dispatch layer's timeout for `ResMgr`), and turns signals into Python exceptions
   while another thread is running the `ResMgr` loop; otherwise it deadlocks.
 - **MicroPython blocks the VM.** Blocking calls stop the whole VM (MicroPython threads aren't
   GIL-based here). Signals still interrupt them, and Ctrl-C raises `KeyboardInterrupt`.
-- **Not yet run on aarch64.** aarch64le binaries are built but not run on hardware or `qemu-virt`.
+- **aarch64 is emulated, and only a smoke test.** It runs on QEMU's Raspberry Pi 4, not a real
+  board. That image has no CPython, so the CPython and MCP tests run on x86_64 only. On aarch64 the
+  MicroPython port, C tools, resource managers, HIL thermostat and GC fix are checked.
 - **One known MicroPython test failure.** `extmod/select_poll_basic.py` expects `POLLNVAL` on a closed fd from the
   generic poll path. This needs the POSIX poll fast-path, which needs remapping QNX's poll bits.
 
@@ -370,6 +393,7 @@ examples/              sensor.py, echo_server.py (both interpreters), sensor_c.c
                        qnxmsg.c (plain C client), thermostat.c + test_thermostat.py + qnxmock.py (HIL)
 mcp/                   qnx_mcp.py (MCP server for AI assistants), mcp_session.py (replay client)
 tools/                 qnxbench.c + bench.py, loc.py, vm.sh / run-qemu.sh (VM helpers)
+tools/rpi4/            aarch64: Raspberry Pi 4 image + QEMU boot + smoke test
 tests/                 on-target tests (unittest; pytest isn't on the image)
 docs/                  codelab, recorded results
 demo.sh                the 3-minute demo, step by step

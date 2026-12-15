@@ -1,0 +1,9 @@
+// Minimal device tree for booting the QNX Raspberry Pi 4 BSP in QEMU (raspi4b).
+// QNX startup reads RAM size, clocks and board data from the mailbox; it only needs a valid tree.
+/dts-v1/;
+/ {
+	compatible = "brcm,bcm2711";
+	#address-cells = <1>;
+	#size-cells = <1>;
+	memory@0 { device_type = "memory"; reg = <0 0x40000000>; };
+};
