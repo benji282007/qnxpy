@@ -1,3 +1,4 @@
+# NOTE: the MicroPython binary size below (518 KiB) predates patch 0004; current: 522 KiB (see last line).
 QNX qnx 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
 Python 3.13.7
 path                                 p50 us   p99 us  mean us

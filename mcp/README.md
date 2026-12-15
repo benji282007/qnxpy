@@ -3,8 +3,8 @@
 `qnx_mcp.py` is a [Model Context Protocol](https://modelcontextprotocol.io) server that runs
 **on the QNX target**, on the Python 3.13 that ships with SDP 8.0. It is built on qnxpy, adds
 no dependencies, and speaks MCP over stdio, so your assistant on the workstation starts it
-over `ssh`. It needs no API key and no cloud service, and it works with any MCP client
-(Claude Desktop, Claude Code, Cursor, VS Code, ...).
+over `ssh`. It needs no API key and no cloud service, and it should work with any stdio MCP client
+(tested with Claude Code; Claude Desktop, Cursor and VS Code use the same configuration).
 
 With it, an assistant can:
 
@@ -23,8 +23,8 @@ pulses and mocks; `--allow-exec` enables `qnx_run`. Mocks refuse to shadow an ex
 Every call that messages a device or service (`read`, `write`, `devctl`, `MsgSend`, pulses,
 the `stat`s behind `qnx_list_devices`) runs in a short-lived helper process with a timeout, and
 `qnx_run` abandons a program that outlives its timeout, so a misbehaving
-resource manager can't hang the session. (On QNX, while one thread of a process is
-REPLY-blocked, `fork()` in that process blocks too, so a helper thread is not enough.)
+resource manager can't hang the session. (We observed on QNX 8.0 that while one thread of a process
+is REPLY-blocked, `fork()` in that process blocks too, so a helper thread is not enough.)
 
 ## Connect it
 

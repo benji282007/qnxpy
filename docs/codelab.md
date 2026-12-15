@@ -28,7 +28,7 @@ unmodified C program will be tested against it, which is hardware-in-the-loop te
 [committed walkthrough](results/codelab-walkthrough-x86_64.txt) on QNX 8.0):
 
 ```console
-# cat /dev/hello                              # step 1: a path served by 5 lines of Python
+# cat /dev/hello                              # step 1: a path served by 3 lines of Python
 hello from Python
 # pidin -p 121384983 -F '%a %N %J %B'         # step 1: cat is REPLY-blocked on your Python pid
      pid name               STATE          Blocked
@@ -38,8 +38,9 @@ Ran 7 tests in 1.742s
 OK
 ```
 
-> **Already have a QNX 8.0 target with Python and SSH?** Skip step 0: copy the files over as in
-> step 0's last part and start at [step 1](#1-five-lines-devhello-5-min), about 30 minutes in all.
+> **Already have a QNX 8.0 target with Python and SSH?** In step 0, run only the `build.sh` /
+> `build-micropython.sh` lines and the copy part, then start at
+> [step 1](#1-three-lines-devhello-5-min), about 30 minutes in all.
 
 **What you'll need:**
 
@@ -142,7 +143,7 @@ You should see:
 > `run-qemu.sh` uses `-snapshot`, so files you copy are lost when QEMU restarts.
 > Run the `scp` again after a reboot.
 
-## 1. Five lines: `/dev/hello` (5 min)
+## 1. Three lines: `/dev/hello` (5 min)
 
 > **How to read the blocks:** `sh` blocks are commands to paste as they are; `text` blocks
 > are the output you should see.
@@ -182,6 +183,9 @@ is involved.
    yet**. It handed you a `Request` and left the client blocked.
 4. `req.reply(...)` sent the bytes back with `MsgReply()`, and `cat` woke up.
 
+This is a **deferred reply**: the C handler returns `_RESMGR_NOREPLY`, so the kernel keeps `cat`
+REPLY-blocked until Python calls `MsgReply()`. Every qnxpy server works this way.
+
 **Why does `cat` print the text only once?** `req.reply(content)` treats `content` as the *whole
 file*. qnxpy slices it at the client's file offset, so the second `read()` gets 0 bytes,
 which is end-of-file. To send endless data instead, use `req.reply_stream(chunk)`.
@@ -212,16 +216,29 @@ done
 
 > **The three blocking states**
 > - **SEND-blocked:** I sent a message, and the server hasn't received it yet.
-> - **RECEIVE-blocked:** I'm a server waiting for work. Try `pidin -p $SLOW` while nothing is reading.
+> - **RECEIVE-blocked:** I'm a server waiting for work (you'll see it next).
 > - **REPLY-blocked:** the server has my message, and I'm waiting for its answer.
 >
 > A blocked client uses no CPU, and the kernel knows exactly who it's waiting for.
 > This is synchronous message passing, the heart of QNX.
 
+Now that `cat` has its answer, look at the server itself:
+
+```sh
+pidin -p $SLOW -F "%a %N %J"
+```
+
+You should see it waiting for work:
+
+```text
+     pid name               STATE
+62324757 python3            RECEIVE
+```
+
 **Clean up:**
 
 ```sh
-slay -f python3; ls /dev/hello /dev/slow
+slay -f python3; sleep 0.5; ls /dev/hello /dev/slow
 ```
 
 You should see:
@@ -235,7 +252,7 @@ ls: /dev/slow: No such file or directory
 
 ## 2. A sensor that reads and writes (5 min)
 
-Use the copied example `sensor.py` (shown here without comments):
+Use the copied example `sensor.py` (docstring omitted):
 
 ```python
 try:
@@ -265,7 +282,7 @@ python3 sensor.py & sleep 1
 cat /dev/sensor
 echo 30 > /dev/sensor
 cat /dev/sensor
-echo bogus > /dev/sensor; echo $?
+echo bogus > /dev/sensor 2>/dev/null; echo $?    # the shell's own error message hidden
 python3 -c "open('/dev/sensor','w').write('bogus')"
 ```
 
@@ -346,14 +363,23 @@ pulse code=1 value=0
 A **pulse** is QNX's non-blocking notification: a code (0–127 for applications) plus a
 32-bit value. Interrupt handlers and timers deliver events this way.
 
-Python can be the client too, and so can a C server:
+Python can be the client too. Restart the server and talk to it from Python:
 
-```python
-c = qnxpy.open("qnxpy-demo")                  # name_open
-print(c.send(b"hi"))                          # MsgSend: blocks until the reply
-c.pulse(1)                                    # MsgSendPulse
-status, data = c.send(b"hi", raw=True)        # for C servers that reply EOK + data
+```sh
+python3 echo_server.py & sleep 1
+python3 -c "import qnxpy; c=qnxpy.open('qnxpy-demo'); print(c.send(b'hi')); c.pulse(1)"
 ```
+
+You should see (`open` is `name_open`, `send` is `MsgSend`, `pulse` is `MsgSendPulse`):
+
+```text
+listening as 'qnxpy-demo'
+pid 214978584 sent 'hi'
+b'python got: HI\x00'
+pulse code=1 value=0
+```
+
+For C servers that reply `EOK` plus data, use `status, data = c.send(b"hi", raw=True)`.
 
 ✅ **Checkpoint:** a plain C program got a reply from Python, and a C pulse woke the Python loop.
 
@@ -362,7 +388,7 @@ status, data = c.send(b"hi", raw=True)        # for C servers that reply EOK + d
 `sensor.py` from step 2 is still running:
 
 ```sh
-slay -s KILL -f python3          # kill -9 every python3
+slay -s KILL -f python3; sleep 0.5   # kill -9 every python3
 ls /dev/sensor
 ```
 
@@ -377,7 +403,7 @@ disappears at once. Clients that were blocked on it get an error instead of hang
 
 ```sh
 python3 slow.py & SLOW=$!; sleep 1
-cat /dev/slow & sleep 0.5        # REPLY-blocked for 3 s...
+cat /dev/slow & sleep 1          # REPLY-blocked for 3 s...
 kill -9 $SLOW                    # ...kill the server meanwhile
 ```
 
@@ -397,9 +423,8 @@ qnxpy adds its own guarantees for answers you *forget* to give:
   and has gone back to `receive()`, the client is released with EINTR. Your later `reply()`
   simply returns `False`.
 
-The kernel tells a server about a timed-out client with an *unblock pulse*, and a server only sees
-it while it's receiving. So a handler that is still running (or never returns) keeps its client
-blocked until it answers. Keep handlers short.
+If a handler never answers, its client stays blocked, even if the client has a timeout. Keep
+handlers short (the README's Limitations section explains why).
 
 ✅ **Checkpoint:** killing the server removed the device and released the blocked client.
 
@@ -497,7 +522,7 @@ The C binary was not modified, recompiled or linked against anything. It just op
 
 ## 7. Let an AI assistant test the target (5 min)
 
-The two `_v1`/fail-safe tests above cover a real bug in the first thermostat. `qnx_mcp.py` is
+Step 6's last two tests guard against a real bug that was found this way. `qnx_mcp.py` is
 a [Model Context Protocol](https://modelcontextprotocol.io) server built on qnxpy: it gives an
 assistant tools to read devices, send `devctl`s, see blocking states, **create mock devices**
 and run programs, all on the live target. First replay a scripted session without an
@@ -535,8 +560,8 @@ Now connect a real assistant. On your workstation, add this to your MCP client's
 
 and ask: *"Mock /dev/sensor and /dev/heater, run /tmp/qnxpy/thermostat_v1 against them, and
 look for readings that make it unsafe."* Without the flags the server is read-only. Try
-*"Which processes are REPLY-blocked right now, and on whom?"* while `cat /dev/slow` from
-step 1 is waiting.
+*"Which processes are REPLY-blocked right now, and on whom?"* while a client is waiting: on
+QNX run `python3 slow.py & sleep 1; cat /dev/slow &`, then ask within 3 s.
 
 ✅ **Checkpoint:** you replayed an MCP test session against a live QNX system and, if you
 connected an assistant, let it explore the target itself.
@@ -568,6 +593,11 @@ And you gave an AI assistant safe, scoped access to all of it.
 | Files gone after restarting QEMU | `-snapshot` discards writes; run the `scp` again. |
 | A device is still there after Ctrl-C | Another background server owns it: `slay -f python3`. |
 | `cat` hangs | Your handler hasn't answered; look at the handler, or `pidin -p <cat pid>`. |
+| `cat: /dev/slow: No such file or directory` in step 4 | The server died before `cat` opened it; use a longer sleep. |
+| First `ssh` asks *Are you sure you want to continue connecting* | Answer `yes` (the VM's new host key). |
+| `hostfwd ... Address already in use` (port 2222) | An old QEMU is still running; quit it with Ctrl-A X. |
+| `qemu-system-x86_64: command not found` on a Mac | `brew install qemu` |
+| Builds are very slow on Apple Silicon | The SDP container runs under amd64 emulation; expect 2–3× the stated times. |
 
 ### Exercises
 

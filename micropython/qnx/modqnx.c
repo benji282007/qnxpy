@@ -7,8 +7,9 @@
  *   for req in qnx.ResMgr("/dev/sensor"):
  *       req.reply("21.5\n") if req.kind == "read" else req.reply()
  *
- * Blocking calls block the VM (MicroPython has no GIL to release here);
- * Ctrl-C / signals interrupt them and raise KeyboardInterrupt as usual.
+ * Blocking calls block only the calling thread (no GIL here; patch 0003
+ * lets the GC scan it); Ctrl-C / signals interrupt them and raise
+ * KeyboardInterrupt as usual.
  *
  * Copyright (c) 2026 qnxpy contributors. SPDX-License-Identifier: Apache-2.0
  */

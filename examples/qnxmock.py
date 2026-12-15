@@ -6,7 +6,6 @@
         sensor.read = "15.2\\n"           # what read() returns (str, bytes or callable(req))
         sensor.fail = errno.EIO           # every request fails with this errno (None: off)
         sensor.delay = 0.25               # answer late: seconds, or callable(req) (timing faults)
-    MockDevice("/dev/mock-can", stream=True)   # each read() gets one whole message (frames)
         sensor.devctl[DCMD] = handler     # handler(data: bytes) -> bytes | (ret, bytes) | None
         ...run the C program under test...
         sensor.writes                     # list of bytes the program wrote
@@ -16,6 +15,8 @@
 
 The device lives in a background thread; it is removed again when the
 `with` block ends (or the process dies). CPython only.
+
+    MockDevice("/dev/mock-can", stream=True)   # each read() gets one whole message (frames)
 """
 import json
 import threading

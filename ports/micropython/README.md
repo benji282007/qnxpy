@@ -1,6 +1,6 @@
 # MicroPython
 
-Python for microcontrollers and constrained systems: a ~520 KB interpreter
+Python for microcontrollers and constrained systems: a 522 KiB interpreter
 with a fixed-size heap that starts in milliseconds. This port builds the
 upstream `ports/unix` target for QNX Neutrino. Optionally, it also builds the
 `qnx` module for message passing and resource managers from
@@ -10,9 +10,12 @@ upstream `ports/unix` target for QNX Neutrino. Optionally, it also builds the
 **Website:** https://micropython.org/ \
 **Docs:** https://docs.micropython.org/
 
-Tested with QNX SDP 8.0 on x86_64; aarch64le builds with the same recipe.
+Tested with QNX SDP 8.0 on x86_64 under QEMU (TCG); aarch64le builds with the same recipe and
+is smoke-tested on QEMU's Raspberry Pi 4 machine. No real hardware yet.
 The upstream test-suite passes on target: all 938 test files, with 126 skipped
 for missing optional features (`docs/results/micropython-upstream-suite-x86_64.txt`).
+The recipe is submitted to qnx-ports as
+[build-files#388](https://github.com/qnx-ports/build-files/pull/388).
 
 ## Build
 ```bash
