@@ -1,0 +1,258 @@
+/*
+ * qnxpy_core.c - interpreter-independent resource-manager core.
+ * See qnxpy_core.h for the contract.
+ *
+ * Copyright (c) 2026 qnxpy contributors. SPDX-License-Identifier: Apache-2.0
+ */
+#include "qnxpy_core.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <sys/iofunc.h>
+#include <sys/dispatch.h>
+#include <sys/neutrino.h>
+
+#define QP_MAX_WRITE (1u << 20)   /* refuse single writes above 1 MiB */
+
+struct qp_resmgr {
+    iofunc_attr_t           attr;   /* MUST be first: ocb->attr points here */
+    dispatch_t             *dpp;
+    dispatch_context_t     *ctp;
+    int                     id;
+    resmgr_connect_funcs_t  cf;
+    resmgr_io_funcs_t       iof;
+    qp_request_t            cur;    /* the single in-flight request         */
+    int                     have;   /* handler produced a request           */
+    unsigned                gen;
+    char                   *wbuf;
+    size_t                  wcap;
+    int                     open_count;
+    int                     want_oc;
+};
+
+static qp_resmgr_t *rm_of(iofunc_ocb_t *ocb) { return (qp_resmgr_t *)ocb->attr; }
+
+static void post(qp_resmgr_t *rm, int kind, resmgr_context_t *ctp, iofunc_ocb_t *ocb, int pending)
+{
+    memset(&rm->cur, 0, sizeof rm->cur);
+    rm->cur.kind    = kind;
+    rm->cur.rcvid   = ctp->rcvid;
+    rm->cur.pid     = ctp->info.pid;
+    rm->cur.ocb     = ocb;
+    rm->cur.offset  = ocb ? ocb->offset : 0;
+    rm->cur.pending = pending;
+    rm->cur.gen     = ++rm->gen;
+    rm->have = 1;
+}
+
+static int h_open(resmgr_context_t *ctp, io_open_t *msg, RESMGR_HANDLE_T *handle, void *extra)
+{
+    int st = iofunc_open_default(ctp, msg, handle, extra);
+    if (st == EOK) {
+        qp_resmgr_t *rm = (qp_resmgr_t *)handle;
+        rm->open_count++;
+        if (rm->want_oc)
+            post(rm, QP_REQ_OPEN, ctp, NULL, 0);
+    }
+    return st;
+}
+
+static int h_close(resmgr_context_t *ctp, void *reserved, RESMGR_OCB_T *ocb)
+{
+    qp_resmgr_t *rm = rm_of(ocb);
+    rm->open_count--;
+    if (rm->want_oc)
+        post(rm, QP_REQ_CLOSE, ctp, NULL, 0);
+    return iofunc_close_ocb_default(ctp, reserved, ocb);
+}
+
+static int h_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *ocb)
+{
+    int st = iofunc_read_verify(ctp, msg, ocb, NULL);
+    if (st != EOK)
+        return st;
+    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE)
+        return ENOSYS;
+    qp_resmgr_t *rm = rm_of(ocb);
+    post(rm, QP_REQ_READ, ctp, ocb, 1);
+    rm->cur.nbytes = _IO_READ_GET_NBYTES(msg);
+    return _RESMGR_NOREPLY;        /* client stays blocked until we answer */
+}
+
+static int h_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *ocb)
+{
+    int st = iofunc_write_verify(ctp, msg, ocb, NULL);
+    if (st != EOK)
+        return st;
+    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE)
+        return ENOSYS;
+    qp_resmgr_t *rm = rm_of(ocb);
+    size_t n = _IO_WRITE_GET_NBYTES(msg);
+    if (n > QP_MAX_WRITE)
+        return EFBIG;
+    if (n > rm->wcap) {
+        char *nb = realloc(rm->wbuf, n);
+        if (!nb)
+            return ENOMEM;
+        rm->wbuf = nb;
+        rm->wcap = n;
+    }
+    if (n && resmgr_msgget(ctp, rm->wbuf, n, sizeof(msg->i)) < 0)
+        return errno;
+    post(rm, QP_REQ_WRITE, ctp, ocb, 1);
+    rm->cur.data = rm->wbuf;
+    rm->cur.len  = n;
+    return _RESMGR_NOREPLY;
+}
+
+void qp_arm_timeout(long long ns, int which)
+{
+    if (ns < 0)
+        return;
+    struct sigevent ev;
+    uint64_t t = ns > 0 ? (uint64_t)ns : 1;
+    SIGEV_UNBLOCK_INIT(&ev);
+    TimerTimeout(CLOCK_MONOTONIC, which, &ev, &t, NULL);
+}
+
+qp_resmgr_t *qp_resmgr_create(const char *path, mode_t mode, int want_open_close)
+{
+    qp_resmgr_t *rm = calloc(1, sizeof *rm);
+    if (!rm)
+        return NULL;
+    rm->id = -1;
+    rm->want_oc = want_open_close;
+
+    rm->dpp = dispatch_create_channel(-1, DISPATCH_FLAG_NOLOCK);
+    if (!rm->dpp)
+        goto fail;
+
+    iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &rm->cf, _RESMGR_IO_NFUNCS, &rm->iof);
+    rm->cf.open      = h_open;
+    rm->iof.read     = h_read;
+    rm->iof.write    = h_write;
+    rm->iof.close_ocb = h_close;
+    iofunc_attr_init(&rm->attr, S_IFCHR | (mode & 07777), NULL, NULL);
+
+    resmgr_attr_t ra;
+    memset(&ra, 0, sizeof ra);
+    ra.nparts_max   = 1;
+    ra.msg_max_size = 4096;
+
+    rm->id = resmgr_attach(rm->dpp, &ra, path, _FTYPE_ANY, _RESMGR_FLAG_SELF, &rm->cf, &rm->iof, &rm->attr);
+    if (rm->id == -1)
+        goto fail;
+    rm->ctp = dispatch_context_alloc(rm->dpp);
+    if (!rm->ctp)
+        goto fail;
+    return rm;
+
+fail: {
+        int e = errno;
+        qp_resmgr_destroy(rm);
+        errno = e;
+        return NULL;
+    }
+}
+
+static int stale(qp_resmgr_t *rm, const qp_request_t *req)
+{
+    return !rm->cur.pending || req->gen != rm->cur.gen ||
+           (req->kind != QP_REQ_READ && req->kind != QP_REQ_WRITE);
+}
+
+int qp_resmgr_wait(qp_resmgr_t *rm, qp_request_t *req, long long timeout_ns)
+{
+    /* Never leave a client blocked forever: an unanswered request fails. */
+    if (rm->cur.pending)
+        qp_req_error(rm, &rm->cur, EIO);
+
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    rm->have = 0;
+    while (!rm->have) {
+        if (timeout_ns >= 0) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            long long el = (now.tv_sec - t0.tv_sec) * 1000000000LL + (now.tv_nsec - t0.tv_nsec);
+            uint64_t left = el >= timeout_ns ? 1 : (uint64_t)(timeout_ns - el);
+            struct sigevent ev;
+            SIGEV_UNBLOCK_INIT(&ev);
+            TimerTimeout(CLOCK_MONOTONIC, _NTO_TIMEOUT_RECEIVE, &ev, &left, NULL);
+        }
+        dispatch_context_t *c = dispatch_block(rm->ctp);
+        if (c == NULL)
+            return -1;               /* errno: EINTR / ETIMEDOUT */
+        rm->ctp = c;
+        dispatch_handler(rm->ctp);
+    }
+    *req = rm->cur;
+    return 0;
+}
+
+static int reply_read(qp_resmgr_t *rm, const qp_request_t *req, const void *buf, size_t len, int content)
+{
+    if (stale(rm, req) || req->kind != QP_REQ_READ) { errno = EINVAL; return -1; }
+    iofunc_ocb_t *ocb = rm->cur.ocb;
+    const char *p = buf;
+    size_t n;
+    if (content) {
+        rm->attr.nbytes = len;           /* so `ls -l` shows a sensible size */
+        off_t off = ocb->offset;
+        n = (off >= 0 && (size_t)off < len) ? len - (size_t)off : 0;
+        p += n ? off : 0;
+    } else {
+        n = len;
+    }
+    if (n > rm->cur.nbytes)
+        n = rm->cur.nbytes;
+    rm->cur.pending = 0;
+    ocb->offset += n;
+    rm->attr.flags |= IOFUNC_ATTR_ATIME | IOFUNC_ATTR_DIRTY_TIME;
+    return MsgReply(rm->cur.rcvid, (long)n, p, n);
+}
+
+int qp_req_reply_content(qp_resmgr_t *rm, qp_request_t *req, const void *c, size_t len)
+{ return reply_read(rm, req, c, len, 1); }
+
+int qp_req_reply_stream(qp_resmgr_t *rm, qp_request_t *req, const void *b, size_t len)
+{ return reply_read(rm, req, b, len, 0); }
+
+int qp_req_reply_written(qp_resmgr_t *rm, qp_request_t *req, size_t n)
+{
+    if (stale(rm, req) || req->kind != QP_REQ_WRITE) { errno = EINVAL; return -1; }
+    if (n > rm->cur.len)
+        n = rm->cur.len;
+    iofunc_ocb_t *ocb = rm->cur.ocb;
+    rm->cur.pending = 0;
+    ocb->offset += n;
+    rm->attr.flags |= IOFUNC_ATTR_MTIME | IOFUNC_ATTR_CTIME | IOFUNC_ATTR_DIRTY_TIME;
+    return MsgReply(rm->cur.rcvid, (long)n, NULL, 0);
+}
+
+int qp_req_error(qp_resmgr_t *rm, qp_request_t *req, int err)
+{
+    if (stale(rm, req)) { errno = EINVAL; return -1; }
+    rm->cur.pending = 0;
+    return MsgError(rm->cur.rcvid, err);
+}
+
+int qp_resmgr_open_count(qp_resmgr_t *rm) { return rm->open_count; }
+
+void qp_resmgr_destroy(qp_resmgr_t *rm)
+{
+    if (!rm)
+        return;
+    if (rm->cur.pending)
+        qp_req_error(rm, &rm->cur, EIO);
+    if (rm->id != -1)
+        resmgr_detach(rm->dpp, rm->id, _RESMGR_DETACH_ALL);
+    if (rm->ctp)
+        dispatch_context_free(rm->ctp);
+    if (rm->dpp)
+        dispatch_destroy(rm->dpp);
+    free(rm->wbuf);
+    free(rm);
+}

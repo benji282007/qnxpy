@@ -1,0 +1,308 @@
+"""On-target tests for qnxpy. Run on QNX:  python3 -m unittest -v test_qnxpy
+
+Uses only the standard library (pytest is not part of the QNX image).
+ResMgr tests need root (PROCMGR_AID_PATHSPACE).
+"""
+import errno
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import unittest
+
+import qnxpy
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+QNXMSG = shutil.which("qnxmsg") or os.path.join(HERE, "qnxmsg")
+
+
+def serve(fn):
+    t = threading.Thread(target=fn, daemon=True)
+    t.start()
+    return t
+
+
+class MessagePassing(unittest.TestCase):
+    def setUp(self):
+        self.ch = qnxpy.Channel()
+        self.conn = qnxpy.connect(os.getpid(), self.ch.chid)
+
+    def tearDown(self):
+        self.conn.close()
+        self.ch.close()
+
+    def test_send_receive_reply(self):
+        def srv():
+            m = self.ch.receive()
+            self.assertEqual(m.pid, os.getpid())
+            m.reply(m.data[::-1])
+        t = serve(srv)
+        self.assertEqual(self.conn.send(b"abc"), b"cba")
+        t.join()
+
+    def test_reply_status_truncates(self):
+        def srv():
+            self.ch.receive().reply(b"hello world", status=5)
+        serve(srv)
+        self.assertEqual(self.conn.send(b"x"), b"hello")
+
+    def test_error_reply_raises_errno(self):
+        serve(lambda: self.ch.receive().error(errno.EBUSY))
+        with self.assertRaises(OSError) as cm:
+            self.conn.send(b"x")
+        self.assertEqual(cm.exception.errno, errno.EBUSY)
+
+    def test_large_message_uses_msgread(self):
+        payload = os.urandom(200_000)
+        def srv():
+            m = self.ch.receive(bufsize=1024)
+            m.reply(len(m.data).to_bytes(4, "little") + m.data[-16:])
+        serve(srv)
+        r = self.conn.send(payload)
+        self.assertEqual(int.from_bytes(r[:4], "little"), len(payload))
+        self.assertEqual(r[4:], payload[-16:])
+
+    def test_pulse(self):
+        self.conn.pulse(5, 1234)
+        p = self.ch.receive(timeout=2)
+        self.assertIsInstance(p, qnxpy.Pulse)
+        self.assertEqual((p.code, p.value), (5, 1234))
+
+    def test_pulse_code_validated(self):
+        with self.assertRaises(ValueError):
+            self.conn.pulse(200)
+
+    def test_receive_timeout(self):
+        t0 = time.monotonic()
+        self.assertIsNone(self.ch.receive(timeout=0.2))
+        self.assertGreater(time.monotonic() - t0, 0.15)
+
+    def test_send_timeout(self):
+        holder = []
+        serve(lambda: holder.append(self.ch.receive()))   # receive, never reply
+        with self.assertRaises(TimeoutError):
+            self.conn.send(b"x", timeout=0.3)
+        holder.clear()
+
+    def test_unreplied_message_gets_eio(self):
+        def srv():
+            m = self.ch.receive()
+            del m                                           # dropped unanswered
+        serve(srv)
+        with self.assertRaises(OSError) as cm:
+            self.conn.send(b"x")
+        self.assertEqual(cm.exception.errno, errno.EIO)
+
+    def test_double_reply_rejected(self):
+        done = threading.Event()
+        def srv():
+            m = self.ch.receive()
+            m.reply(b"ok")
+            with self.assertRaises(RuntimeError):
+                m.reply(b"again")
+            done.set()
+        serve(srv)
+        self.assertEqual(self.conn.send(b"x"), b"ok")
+        self.assertTrue(done.wait(2))
+
+    def test_gil_released_while_blocked(self):
+        ticks = []
+        stop = threading.Event()
+        def spin():
+            while not stop.is_set():
+                ticks.append(1)
+                time.sleep(0.01)
+        serve(spin)
+        self.assertIsNone(self.ch.receive(timeout=0.3))
+        stop.set()
+        self.assertGreater(len(ticks), 5)
+
+
+class NamedChannel(unittest.TestCase):
+    def test_python_to_python(self):
+        with qnxpy.Channel("qnxpy-test-a") as ch:
+            serve(lambda: ch.receive().reply(b"pong"))
+            with qnxpy.open("qnxpy-test-a") as c:
+                self.assertEqual(c.send(b"ping"), b"pong")
+
+    def test_c_client_to_python_server(self):
+        with qnxpy.Channel("qnxpy-test-b") as ch:
+            def srv():
+                m = ch.receive()
+                m.reply(b"Py:" + m.data.rstrip(b"\0") + b"\0")
+            serve(srv)
+            out = subprocess.run([QNXMSG, "qnxpy-test-b", "from C"],
+                                 capture_output=True, text=True, timeout=10)
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertIn("Py:from C", out.stdout)
+
+    def test_c_pulse_to_python(self):
+        with qnxpy.Channel("qnxpy-test-c") as ch:
+            subprocess.run([QNXMSG, "-p", "qnxpy-test-c", "9", "77"], check=True,
+                           capture_output=True, timeout=10)
+            p = ch.receive(timeout=5)
+            self.assertEqual((p.code, p.value), (9, 77))
+
+    def test_open_missing_name(self):
+        with self.assertRaises(OSError):
+            qnxpy.open("qnxpy-does-not-exist")
+
+
+@unittest.skipUnless(os.geteuid() == 0, "ResMgr needs root")
+class ResourceManager(unittest.TestCase):
+    path = "/dev/qnxpy-test"
+
+    def start(self, handler, **kw):
+        self.rm = qnxpy.ResMgr(self.path, **kw)
+        def loop():
+            for req in self.rm:
+                if handler(req) is False:
+                    if req.pending:
+                        req.error(errno.ECANCELED)
+                    break
+        self.t = serve(loop)
+
+    def tearDown(self):
+        # Make the server loop exit (its handler sees self.stop on the next
+        # read), detach the path, and only then close our fd: with no loop
+        # left, nobody would answer the close message.
+        if getattr(self, "rm", None) is not None:
+            self.stop = True
+            fd = os.open(self.path, os.O_RDONLY)
+            try:
+                os.read(fd, 1)
+            except OSError:
+                pass
+            self.t.join(5)
+            self.rm.close()
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def test_cat_sees_content_once(self):
+        self.start(lambda r: r.reply("21.5\n") if not getattr(self, "stop", 0) else False)
+        out = subprocess.run(["cat", self.path], capture_output=True, text=True, timeout=10)
+        self.assertEqual(out.stdout, "21.5\n")
+
+    def test_partial_reads_slice_content(self):
+        self.start(lambda r: r.reply(b"abcdefgh") if not getattr(self, "stop", 0) else False)
+        fd = os.open(self.path, os.O_RDONLY)
+        try:
+            self.assertEqual(os.read(fd, 3), b"abc")
+            self.assertEqual(os.read(fd, 3), b"def")
+            self.assertEqual(os.read(fd, 3), b"gh")
+            self.assertEqual(os.read(fd, 3), b"")
+        finally:
+            os.close(fd)
+
+    def test_write_delivers_data(self):
+        got = []
+        def h(r):
+            if getattr(self, "stop", 0):
+                return False
+            if r.kind == "write":
+                got.append(r.data)
+                r.reply()
+            else:
+                r.reply(b"")
+        self.start(h)
+        with open(self.path, "wb", buffering=0) as f:
+            self.assertEqual(f.write(b"set 42"), 6)
+        self.assertEqual(got, [b"set 42"])
+
+    def test_partial_write_ack(self):
+        def h(r):
+            if getattr(self, "stop", 0):
+                return False
+            r.reply(2) if r.kind == "write" else r.reply(b"")
+        self.start(h)
+        fd = os.open(self.path, os.O_WRONLY)
+        try:
+            self.assertEqual(os.write(fd, b"abcdef"), 2)
+        finally:
+            os.close(fd)
+
+    def test_error_reaches_client(self):
+        def h(r):
+            if getattr(self, "stop", 0):
+                return False
+            r.error(errno.EBUSY)
+        self.start(h)
+        with self.assertRaises(OSError) as cm:
+            with open(self.path, "rb") as f:
+                f.read()
+        self.assertEqual(cm.exception.errno, errno.EBUSY)
+
+    def test_unanswered_request_fails_with_eio(self):
+        seen = []
+        def h(r):
+            if getattr(self, "stop", 0):
+                return False
+            seen.append(r)                         # keep it, never answer
+        self.start(h)
+        fd = os.open(self.path, os.O_RDONLY)
+        try:
+            # first read stays blocked until the server waits again; a second
+            # client read from another thread makes the server move on
+            res = {}
+            def reader():
+                try:
+                    os.read(fd, 10)
+                except OSError as e:
+                    res["errno"] = e.errno
+            t = serve(reader)
+            time.sleep(0.5)
+            fd2 = os.open(self.path, os.O_RDONLY)  # open goes through the loop
+            os.close(fd2)
+            t.join(5)
+            self.assertEqual(res.get("errno"), errno.EIO)
+            with self.assertRaises(RuntimeError):
+                seen[0].reply(b"late")             # stale request refused
+        finally:
+            os.close(fd)
+
+    def test_events_and_open_count(self):
+        kinds = []
+        def h(r):
+            if getattr(self, "stop", 0) and r.kind == "read":
+                return False
+            kinds.append(r.kind)
+            if r.kind == "read":
+                r.reply(str(self.rm.open_count))
+        self.start(h, events=True)
+        with open(self.path) as f:
+            self.assertEqual(f.read(), "1")
+        time.sleep(0.2)
+        self.assertEqual(kinds[:2], ["open", "read"])
+        self.assertIn("close", kinds)
+
+    def test_mode_and_stat(self):
+        self.start(lambda r: False if getattr(self, "stop", 0) else r.reply(b""), mode=0o640)
+        st = os.stat(self.path)
+        self.assertEqual(st.st_mode & 0o777, 0o640)
+
+    def test_kill_9_removes_path(self):
+        code = ("import qnxpy,sys\n"
+                "rm=qnxpy.ResMgr('/dev/qnxpy-kill')\n"
+                "print('up',flush=True)\n"
+                "for r in rm: r.reply('x')\n")
+        p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+        self.assertEqual(p.stdout.readline().strip(), "up")
+        self.assertTrue(os.path.exists("/dev/qnxpy-kill"))
+        p.send_signal(signal.SIGKILL)
+        p.wait(5)
+        p.stdout.close()
+        time.sleep(0.2)
+        self.assertFalse(os.path.exists("/dev/qnxpy-kill"))
+
+    def test_relative_path_rejected(self):
+        with self.assertRaises(ValueError):
+            qnxpy.ResMgr("dev/nope")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
