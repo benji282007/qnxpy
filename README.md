@@ -63,6 +63,17 @@ crw-rw-rw-  1 root root 0,   1 2026-12-15 03:21 /dev/sensor
 ls: /dev/sensor: No such file or directory     <- the kernel cleaned up the path
 ```
 
+### For reviewers: verify the QNX connection in five minutes
+
+| what | where |
+|---|---|
+| **Built for** | QNX SDP 8.0, `qcc` (gcc_ntox86_64 / gcc_ntoaarch64le); targets: QEMU x86_64 image from `mkqnximage`, and the Raspberry Pi 4 BSP on QEMU `raspi4b` ([Quick start](#quick-start)) |
+| **QNX APIs, with file:line** | `resmgr_attach`, `iofunc_*`, `_RESMGR_NOREPLY`, `MsgReceive`/`MsgReply`/`MsgError`, `MsgRead`, unblock and disconnect pulses, `name_attach`, `TimerTimeout`: [src/qnxpy_core.c](src/qnxpy_core.c), [src/qnxpy_cpython.c](src/qnxpy_cpython.c), [micropython/qnx/modqnx.c](micropython/qnx/modqnx.c), mapped in [QNX primitives used](#architecture) |
+| **Runs on QNX 8.0: logs** | 72/72 on-target tests ([JUnit XML](docs/results/junit-x86_64.xml), [log](docs/results/tests-x86_64.txt)), MicroPython's upstream suite 938/938 ([log](docs/results/micropython-upstream-suite-x86_64.txt)), aarch64 smoke test ([log](docs/results/smoke-aarch64le-rpi4-qemu.txt)), a live AI session ([transcript](docs/results/mcp-session-x86_64.txt)) |
+| **Build recipes** | [build.sh](build.sh), [build-micropython.sh](build-micropython.sh), the qnx-ports recipe [ports/micropython](ports/micropython) (nto-x86_64-o, nto-aarch64-le) |
+| **Upstream contributions** | [micropython#20127](https://github.com/micropython/micropython/pull/20127) (QNX support in `ports/unix`), [qnx-ports/build-files#388](https://github.com/qnx-ports/build-files/pull/388) (the recipe) |
+| **Codelab** | [docs/codelab.md](docs/codelab.md): from an empty machine to a Python driver, HIL tests and an AI session in about an hour |
+
 ## Why
 
 QNX systems are built from processes that talk by message passing, and devices

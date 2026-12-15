@@ -508,6 +508,11 @@ test_heater_failure_is_reported (test_thermostat.ThermostatTest.test_heater_fail
 test_hot_turns_heat_off (test_thermostat.ThermostatTest.test_hot_turns_heat_off) ... ok
 test_sensor_failure_is_reported (test_thermostat.ThermostatTest.test_sensor_failure_is_reported) ... ok
 test_v1_turned_the_heater_on_for_garbage (test_thermostat.ThermostatTest.test_v1_turned_the_heater_on_for_garbage) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 1.742s
+
+OK
 ```
 
 The C binary was not modified, recompiled or linked against anything. It just opened two paths.
