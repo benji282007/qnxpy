@@ -5,6 +5,8 @@
     with MockDevice("/dev/mock-sensor", read="20.0\\n") as sensor:
         sensor.read = "15.2\\n"           # what read() returns (str, bytes or callable(req))
         sensor.fail = errno.EIO           # every request fails with this errno (None: off)
+        sensor.delay = 0.25               # answer late: seconds, or callable(req) (timing faults)
+    MockDevice("/dev/mock-can", stream=True)   # each read() gets one whole message (frames)
         sensor.devctl[DCMD] = handler     # handler(data: bytes) -> bytes | (ret, bytes) | None
         ...run the C program under test...
         sensor.writes                     # list of bytes the program wrote
@@ -14,6 +16,7 @@ The device lives in a background thread; it is removed again when the
 `with` block ends (or the process dies). CPython only.
 """
 import threading
+import time
 
 import qnxpy
 
@@ -21,10 +24,12 @@ __all__ = ["MockDevice"]
 
 
 class MockDevice:
-    def __init__(self, path, read="", mode=0o666):
+    def __init__(self, path, read="", mode=0o666, stream=False):
         self.path = path
+        self.stream = stream                # True: every read() gets `read` whole (frames, not a file)
         self.read = read
         self.fail = None
+        self.delay = None
         self.devctl = {}
         self.writes = []
         self.devctls = []
@@ -59,11 +64,19 @@ class MockDevice:
         return self._t is not None and self._t.is_alive()
 
     def _handle(self, req):
+        d = self.delay(req) if callable(self.delay) else self.delay
+        if d:
+            # The client stays REPLY-blocked meanwhile, exactly as with a slow
+            # driver; a client-side timeout is honoured when we answer.
+            time.sleep(d)
         if self.fail is not None:
             req.error(self.fail)
         elif req.kind == "read":
             content = self.read(req) if callable(self.read) else self.read
-            req.reply(content)
+            if self.stream:
+                req.reply_stream(content)
+            else:
+                req.reply(content)
         elif req.kind == "write":
             self.writes.append(req.data)
             req.reply()

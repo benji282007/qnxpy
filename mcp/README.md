@@ -102,10 +102,10 @@ and *"python3 (134455317) is busy (NANOSLEEP), not receiving: the handler for th
 | `qnx_write` | `--allow-write` | `open()` + `write()` text or hex |
 | `qnx_devctl` | `--allow-write` | `devctl()`, with the `dcmd` decoded (any devctl may change state, so all need the flag) |
 | `qnx_send`, `qnx_pulse` | `--allow-write` | `MsgSend` / pulse to a `name_attach` service |
-| `qnx_mock_start`, `_set`, `_stop` | `--allow-write` | mock devices served by `MockDevice`; bad handler input fails the request with `EIO` instead of killing the mock |
+| `qnx_mock_start`, `_set`, `_stop` | `--allow-write` | mock devices served by `MockDevice`; `delay_ms` answers late (timing faults); bad handler input fails the request with `EIO` instead of killing the mock |
 | `qnx_mock_log` | (`clear` needs `--allow-write`) | what a program wrote and sent to a mock, and whether the mock is alive |
 | `qnx_run` | `--allow-exec` | run a program, capture exit code and output |
 
-Tests: `tests/test_mcp.py` (12) drives the server over stdio exactly like a client, including a
+Tests: `tests/test_mcp.py` (13) drives the server over stdio exactly like a client, including a
 deliberately stuck resource manager that `qnx_read` must time out on and `qnx_blocked_on` must
 name.

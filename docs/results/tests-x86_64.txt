@@ -50,7 +50,15 @@ test_heater_failure_is_reported (test_thermostat.ThermostatTest.test_heater_fail
 test_hot_turns_heat_off (test_thermostat.ThermostatTest.test_hot_turns_heat_off) ... ok
 test_sensor_failure_is_reported (test_thermostat.ThermostatTest.test_sensor_failure_is_reported) ... ok
 test_v1_turned_the_heater_on_for_garbage (test_thermostat.ThermostatTest.test_v1_turned_the_heater_on_for_garbage) ... ok
+test_bus_off_is_reported (test_speedmon.SpeedMonitorTest.test_bus_off_is_reported) ... ok
+test_bus_off_while_running (test_speedmon.SpeedMonitorTest.test_bus_off_while_running) ... ok
+test_implausible_jump_is_a_dtc (test_speedmon.SpeedMonitorTest.test_implausible_jump_is_a_dtc) ... ok
+test_late_frame_is_a_timeout_dtc (test_speedmon.SpeedMonitorTest.test_late_frame_is_a_timeout_dtc) ... ok
+test_normal_traffic (test_speedmon.SpeedMonitorTest.test_normal_traffic) ... ok
+test_out_of_range_is_a_dtc (test_speedmon.SpeedMonitorTest.test_out_of_range_is_a_dtc) ... ok
+test_refused_bitrate (test_speedmon.SpeedMonitorTest.test_refused_bitrate) ... ok
 test_bad_mock_arguments_leave_nothing_behind (test_mcp.McpHardwareInTheLoop.test_bad_mock_arguments_leave_nothing_behind) ... ok
+test_delay_injects_latency (test_mcp.McpHardwareInTheLoop.test_delay_injects_latency) ... ok
 test_refuses_to_shadow_real_device (test_mcp.McpHardwareInTheLoop.test_refuses_to_shadow_real_device) ... ok
 test_send_to_named_service (test_mcp.McpHardwareInTheLoop.test_send_to_named_service) ... ok
 test_stuck_server_is_diagnosed (test_mcp.McpHardwareInTheLoop.test_stuck_server_is_diagnosed) ... ok
@@ -64,6 +72,6 @@ test_unknown_argument_is_rejected (test_mcp.McpProtocol.test_unknown_argument_is
 test_unknown_method_and_tool (test_mcp.McpProtocol.test_unknown_method_and_tool) ... ok
 
 ----------------------------------------------------------------------
-Ran 64 tests in 32.555s
+Ran 72 tests in 32.855s
 
 OK

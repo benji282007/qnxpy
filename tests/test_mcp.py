@@ -140,6 +140,19 @@ class McpHardwareInTheLoop(unittest.TestCase):
             c.call("qnx_mock_stop", path=p)
         self.assertFalse(os.path.exists("/dev/mcp-sensor"))
 
+    def test_delay_injects_latency(self):
+        c = self.c
+        c.call("qnx_mock_start", path="/dev/mcp-slow", read="1\n")
+        self.addCleanup(c.call, "qnx_mock_stop", path="/dev/mcp-slow")
+        r, res = c.call("qnx_mock_set", path="/dev/mcp-slow", delay_ms=400)
+        self.assertEqual(res["delay_ms"], 400)
+        t0 = time.monotonic()
+        _, rd = c.call("qnx_read", path="/dev/mcp-slow")
+        self.assertEqual(rd["text"], "1\n")
+        self.assertGreaterEqual(time.monotonic() - t0, 0.35)
+        r, text = c.call("qnx_mock_set", path="/dev/mcp-slow", delay_ms=-5)
+        self.assertTrue(r["isError"])
+
     def test_refuses_to_shadow_real_device(self):
         for p in ("/dev/null", "/dev/null/", "/dev/../tmp/x", "/dev/"):
             r, text = self.c.call("qnx_mock_start", path=p)

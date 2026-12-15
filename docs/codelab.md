@@ -1,4 +1,4 @@
-# Codelab: Your first QNX resource manager in 20 lines of Python
+# Codelab: Your first QNX resource manager in 18 lines of Python
 
 > **Duration:** about 30 minutes for the codelab, plus 30–60 minutes of one-time setup if you
 > don't have a QNX target yet.
@@ -57,7 +57,11 @@ OK
 
 You'll use two terminals: **HOST** (your Linux shell, or the Mac) and **QNX** (logged in to the VM).
 
-> **On Apple Silicon (or Windows):** the QNX Software Center and the SDP's tools need Linux
+> **On Windows:** install WSL2 with Ubuntu (`wsl --install -d Ubuntu-22.04` in an admin
+> PowerShell, then reboot), and follow the Linux path below entirely inside it, QEMU included
+> (`sudo apt install qemu-system-x86`). No Docker needed.
+
+> **On Apple Silicon:** the QNX Software Center and the SDP's tools need Linux
 > x86_64, so run the build steps below in an amd64 container that shares your folders, your
 > licence (`~/.qnx`) and your SSH key with the Mac:
 >
@@ -96,9 +100,17 @@ Silicon this runs on the Mac, not in the container.
 QNX_IMG=~/vm/output ~/qnxpy/tools/run-qemu.sh
 ```
 
-Under software emulation (TCG), boot takes about 10–60 seconds. Wait for the `login:` prompt.
+Under software emulation (TCG), boot takes about 10–60 seconds; on Linux with KVM
+(`/dev/kvm` writable, which `run-qemu.sh` detects) it takes a few seconds. Wait for the `login:` prompt.
 
-**HOST, back in the first terminal:** copy qnxpy over.
+**HOST, back in the first terminal:** first check that the target answers. This fails fast if
+the VM or the key is wrong:
+
+```bash
+ssh -p 2222 root@localhost uname -a      # expect: QNX qnx 8.0.0 ... x86_64
+```
+
+Then copy qnxpy over.
 
 ```bash
 cd ~/qnxpy
@@ -122,19 +134,28 @@ ssh -p 2222 root@localhost
 
 ## 1. Five lines: `/dev/hello` (5 min)
 
-**QNX:**
+> **How to read the blocks:** `sh` blocks are commands to paste as they are. In `console`
+> blocks, lines starting with `# ` are commands (`#` is root's prompt on QNX: copy what follows
+> it) and the other lines are the output you should see.
 
-```console
-# cat > hello.py <<'EOF'
+**QNX:** paste this whole block:
+
+```sh
+cat > hello.py <<'EOF'
 import qnxpy
 
 for req in qnxpy.ResMgr("/dev/hello"):
     req.reply("hello from Python\n")
 EOF
-# python3 hello.py & sleep 1      # under emulation, give it a moment to register
-# cat /dev/hello
+python3 hello.py & sleep 1      # under emulation, give it a moment to register
+cat /dev/hello
+ls -l /dev/hello
+```
+
+You should see:
+
+```text
 hello from Python
-# ls -l /dev/hello
 crw-rw-rw-  1 root root 0, 1 ... /dev/hello
 ```
 
@@ -160,16 +181,21 @@ which is end-of-file. To send endless data instead, use `req.reply_stream(chunk)
 
 Make a deliberately slow server:
 
-```console
-# cat > slow.py <<'EOF'
+```sh
+cat > slow.py <<'EOF'
 import qnxpy, time
 for req in qnxpy.ResMgr("/dev/slow"):
     if req.offset == 0:        # only the first read is slow, not cat's EOF read
         time.sleep(3)
     req.reply("done\n")
 EOF
-# python3 slow.py & SLOW=$!
-# cat /dev/slow & sleep 1; pidin -p $! -F "%a %N %J %B"
+python3 slow.py & SLOW=$!; sleep 1
+cat /dev/slow & sleep 1; pidin -p $! -F "%a %N %J %B"
+```
+
+You should see `cat` REPLY-blocked on the Python process, then its output:
+
+```text
      pid name   STATE   Blocked
 62337046 cat    REPLY   62324757          <- blocked on the Python process ($SLOW)
 done
@@ -221,7 +247,7 @@ for req in qnx.ResMgr("/dev/sensor"):
 ```
 
 ```console
-# python3 sensor.py &
+# python3 sensor.py & sleep 1
 # cat /dev/sensor
 21.50
 # echo 30 > /dev/sensor
@@ -275,7 +301,7 @@ with qnx.Channel("qnxpy-demo") as ch:        # name_attach("qnxpy-demo")
 in your terminal:
 
 ```console
-# python3 echo_server.py &
+# python3 echo_server.py & sleep 1
 listening as 'qnxpy-demo'
 # ./qnxmsg qnxpy-demo "hello from C"
 pid 958486 sent 'hello from C'                      <- server
@@ -316,8 +342,8 @@ The process manager owns the path-to-channel mapping, so when the process dies, 
 disappears at once. Clients that were blocked on it get an error instead of hanging:
 
 ```console
-# python3 slow.py & SLOW=$!
-# cat /dev/slow &                  # REPLY-blocked for 3 s...
+# python3 slow.py & SLOW=$!; sleep 1
+# cat /dev/slow & sleep 0.5        # REPLY-blocked for 3 s...
 # kill -9 $SLOW                    # ...kill the server meanwhile
 cat: /dev/slow: No such process
 ```
@@ -344,7 +370,7 @@ The `micropython` binary you built includes the same API as the module `qnx`, an
 tries both imports:
 
 ```console
-# ./micropython sensor.py &
+# ./micropython sensor.py & sleep 1
 # cat /dev/sensor
 21.50
 # slay -f micropython
@@ -481,6 +507,7 @@ And you gave an AI assistant safe, scoped access to all of it.
 | `PermissionError: … PROCMGR_AID_PATHSPACE` | Registering a path needs root; log in as `root`. |
 | `ModuleNotFoundError: No module named 'qnxpy'` | `export PYTHONPATH=/tmp/qnxpy` |
 | `name_open: No such file or directory` | The named server isn't running (check `jobs`). |
+| `mkqnximage: command not found` (or `qcc`) | `source ~/qnx800/qnxsdp-env.sh` in that shell first. |
 | `ssh: connection refused` | The VM is still booting, or `--ssh-ident` pointed at the wrong key. |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | You rebuilt the image: `ssh-keygen -R "[localhost]:2222"` |
 | `cat: /dev/x: No such file or directory` right after `python3 x.py &` | The server hasn't registered yet; `sleep 1` first. |

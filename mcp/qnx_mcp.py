@@ -436,9 +436,15 @@ class QnxTools:
                 if code not in errno.errorcode:
                     raise ToolError("unknown errno %r (use a name such as EIO, or a number)" % (e,))
                 m.fail = code
+        if "delay_ms" in args:
+            d = args["delay_ms"]
+            if d is not None and (isinstance(d, bool) or not isinstance(d, (int, float)) or not 0 <= d <= 10000):
+                raise ToolError("delay_ms must be 0..10000 or null")
+            m.delay = d / 1000.0 if d else None
         for k in _dcmd_list(args.get("accept_devctl", [])):
             m.devctl[k] = None
-        return {"path": m.path, "read": m.read, "fail": m.fail}
+        return {"path": m.path, "read": m.read, "fail": m.fail,
+                "delay_ms": round(m.delay * 1000) if m.delay else None}
 
     def qnx_mock_log(self, args):
         m = self._mock(args["path"])
@@ -527,8 +533,9 @@ TOOLS = [
      _obj({"path": S, "read": S, "accept_devctl": {"type": "array", "items": {"type": ["integer", "string"]}}},
           ["path"]), False),
     ("qnx_mock_set", "Change a mock: new read content, fail_errno (e.g. 'EIO', or null to stop failing), "
-     "more accepted dcmds.",
+     "delay_ms (answer every request late: timing faults), more accepted dcmds.",
      _obj({"path": S, "read": S, "fail_errno": {"type": ["string", "integer", "null"]},
+           "delay_ms": {"type": ["number", "null"]},
            "accept_devctl": {"type": "array", "items": {"type": ["integer", "string"]}}}, ["path"]), False),
     ("qnx_mock_log", "What programs wrote and which devctls they sent to a mock (clear needs --allow-write).",
      _obj({"path": S, "clear": {"type": "boolean"}}, ["path"]), False),

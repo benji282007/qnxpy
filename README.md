@@ -1,8 +1,10 @@
 # qnxpy
 
-**Write a QNX device in 20 lines of Python, and existing C programs can't tell the difference.**
+**Write a QNX device driver in 18 lines of Python, and existing C programs can't tell the difference.**
 
-[Codelab](docs/codelab.md) · [AI assistants (MCP)](mcp) · [Results](docs/results) · [MicroPython port](ports/micropython) · [API](#api) · [Limitations](#limitations)
+**[Try it: the 30-minute codelab →](docs/codelab.md)**
+
+[Codelab](docs/codelab.md) · [Use it in CI](#use-it-in-a-test-rig-or-ci) · [AI assistants (MCP)](mcp) · [Results](docs/results) · [MicroPython port](ports/micropython) · [API](#api) · [Limitations](#limitations)
 
 ![A qnxpy session on QNX 8.0: cat reads a Python device, errors propagate, cat is REPLY-blocked on Python, HIL tests pass, kill -9 removes the path](docs/img/session.svg)
 
@@ -103,7 +105,7 @@ flowchart LR
     core["qnxpy_core.c<br/>resmgr + iofunc defaults<br/>deferred replies"]
     cpy["qnxpy (CPython 3.13 ext)"]
     mpy["qnx (MicroPython module)"]
-    user["your 20-line script"]
+    user["your 18-line script"]
   end
   cat & cprog --> pm --> k
   cmsg --> k
@@ -127,6 +129,21 @@ with `MsgReply`/`MsgError`. This has three consequences:
   `EINTR` the next time the server is in `receive()`, and a late `reply()` returns `False`.
   Unblock pulses are only seen while the server is receiving, so a handler that is still
   running keeps its client blocked until it answers.
+
+**QNX primitives used, and where:**
+
+| QNX mechanism | what qnxpy does with it | where |
+|---|---|---|
+| `resmgr_attach` + `iofunc_*` defaults, `_RESMGR_FLAG_SELF` | a Python script owns a path; `open`/`stat`/permissions stay in C | `src/qnxpy_core.c:209` |
+| `iofunc_read_verify` / `_write_verify`, `_RESMGR_NOREPLY` | deferred replies: the client stays REPLY-blocked while Python decides | `src/qnxpy_core.c:87`, `:95` |
+| `resmgr_msgget`, `MsgReply`/`MsgError`, IOVs | write payloads in, data or an `errno` out | `src/qnxpy_core.c:112` |
+| `iofunc_devctl_default`, `__DIOT`/`__DIOF` | `devctl()` commands reach Python, decoded | `src/qnxpy_core.c:126` |
+| `_PULSE_CODE_UNBLOCK`, `_PULSE_CODE_DISCONNECT` | timed-out or vanished clients are released, late replies return `False` | `src/qnxpy_cpython.c:326`, `:338` |
+| `TimerTimeout` + `SIGEV_UNBLOCK_INIT` | timeouts on `send`/`receive`/`wait` | `src/qnxpy_core.c:164` |
+| `name_attach` / `name_open`, `ConnectAttach` | named channels and raw pid/chid connections | `src/qnxpy_cpython.c:237`, `:354`, `:535` |
+| `MsgRead`, `MsgSendPulse` | messages over 4 KiB (tested at 200 KB), pulses both ways | `src/qnxpy_cpython.c:367`, `:488` |
+| QNX mutex/signal semantics in MicroPython | semaphore locks; GC scans threads parked in blocking calls | `ports/micropython/patches/0002`, `0003` |
+| `mkqnximage`, QNX RPi4 BSP, qnx-ports recipe | x86_64 image, aarch64 Raspberry Pi 4 image, upstream packaging | `tools/rpi4/`, `ports/micropython/` |
 
 `src/qnxpy_core.c` is plain C with no Python headers. That's why the same core drives both
 interpreters, and why a Lua or Rust binding could reuse it.
@@ -161,7 +178,7 @@ client and server share one process, so it isn't comparable.)
 
 **Tests, all run on the QNX target:**
 
-All 64 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run verbatim
+All 72 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run verbatim
 ([transcript](docs/results/codelab-walkthrough-x86_64.txt)).
 
 - `tests/test_qnxpy.py`, **35**:
@@ -180,10 +197,49 @@ All 64 pass ([output](docs/results/tests-x86_64.txt)); the codelab was also run 
 - `examples/test_thermostat.py`, **7**: an unmodified C program tested against a mocked sensor
   and a mocked `devctl`-controlled heater, including failures of each, plus regression tests for
   the fail-unsafe bug in `thermostat_v1` (below).
-- `tests/test_mcp.py`, **12**: the MCP server driven over stdio like a real client.
+- `examples/test_speedmon.py`, **7**: a CAN-style C monitor against a mocked `/dev/can` frame
+  source: normal traffic, a late frame (timing fault → timeout DTC), implausible values,
+  bus-off before and during operation, and a refused bitrate `devctl`.
+- `tests/test_mcp.py`, **13**: the MCP server driven over stdio like a real client.
 - **MicroPython's own upstream test-suite on QNX: 937/938 test files**
   (28,397 test cases; 126 skipped for optional features that aren't built). The one failure is
   covered under [Limitations](#limitations).
+
+## Use it in a test rig or CI
+
+The production C binary stays unmodified; Python sits behind `/dev/*` and injects the faults
+that are hard to produce on a bench:
+
+| situation | fault to inject | in qnxpy | example |
+|---|---|---|---|
+| sensor dropout (ADAS, body) | `EIO`, garbage, `nan` | `mock.fail = errno.EIO`, `mock.read = "ERR"` | `examples/test_thermostat.py` |
+| actuator refuses a command | `ENOTTY`/`EPERM` on `devctl` | leave the dcmd out of `mock.devctl` | `test_heater_failure_is_reported` |
+| CAN signal timeout, bus-off | a late frame, `EIO` mid-stream | `mock.delay = 0.3`, `stream=True` frames | `examples/test_speedmon.py` |
+| implausible signal | out-of-range or jumping values | `mock.read = lambda req: next_frame()` | `test_implausible_jump_is_a_dtc` |
+| hung server | a client stuck in REPLY | `qnx_blocked_on` explains who waits for whom | `mcp/README.md` |
+
+`examples/speedmon.c` is a small CAN-style vehicle-speed monitor (SocketCAN frame layout, a
+bitrate `devctl`, a 100 ms signal timeout, plausibility checks). Each of its 7 tests is a few
+lines of Python and the whole file runs in under 2 s on the emulated target, with no CAN hardware:
+
+```python
+def test_late_frame_is_a_timeout_dtc(self):
+    self.bus([speed(50)] * 5, delays=[0, 0, 0.3])          # third frame 300 ms late
+    out = self.run_monitor(7)                               # exit 7: timeout DTC
+    self.assertIn("SAFE_STATE", out)
+```
+
+**In CI:** build once with the SDP, make a QEMU image with `mkqnximage` (codelab step 0), then
+on every run: boot it headless (`tools/run-qemu.sh`, ~10–60 s under TCG, seconds with KVM),
+copy the binaries (`tools/vm.sh push`) and run `python3 -m unittest`; its exit status gates the
+job. The full 72-test suite takes about 33 s on the emulated target.
+
+**Tool qualification (ISO 26262-8 §11).** A mock that answered wrongly could hide a defect, so
+used for verification evidence qnxpy would likely be classed TI2; we'd aim for TD1–2 (→ TCL1–2)
+by detection: every mock logs each request it served (`mock.writes`, `mock.devctls`, the MCP
+`qnx_mock_log`) as reviewable evidence, and the on-target suite here serves as the tool's
+validation suite. Python is meant for a **test image variant** only, never the production image.
+We have no qualification kit or safety manual yet; that is the next step for production use.
 
 ## AI assistants on a live QNX target (MCP)
 
@@ -279,19 +335,19 @@ In a second terminal, copy the files over and run the tests on the target:
 ```bash
 ssh -p 2222 root@localhost mkdir -p /tmp/qnxpy
 scp -P 2222 build/x86_64/* examples/* tests/*.py mcp/*.py mcp/sessions/* tools/bench.py tools/loc.py demo.sh root@localhost:/tmp/qnxpy/
-ssh -p 2222 root@localhost 'cd /tmp/qnxpy && PYTHONPATH=. python3 -m unittest -v test_qnxpy test_micropython test_thermostat test_mcp'
+ssh -p 2222 root@localhost 'cd /tmp/qnxpy && PYTHONPATH=. python3 -m unittest -v test_qnxpy test_micropython test_thermostat test_speedmon test_mcp'
 ssh -p 2222 root@localhost 'cd /tmp/qnxpy && PYTHONPATH=. python3 bench.py'
 ```
 
 Installing it for real is just a copy: `qnxpy.so` → `/system/lib/python3.13/lib-dynload/`, and `micropython` → `/usr/local/bin` (the recipe's `make install` does this).
 
 A step-by-step tutorial is in **[docs/codelab.md](docs/codelab.md): "Your first QNX resource
-manager in 20 lines of Python"**.
+manager in 18 lines of Python"**.
 
 **Developed and tested with:**
 - QNX SDP 8.0.0, using `qcc`/`ntox86_64-gcc`/`ntoaarch64-gcc` 12.2
 - CPython 3.13.7 (the one in the SDP), and MicroPython 1.30.0-preview
-- Targets: x86_64 under QEMU 11.1 (all 64 tests). aarch64le: QNX's Raspberry Pi 4 BSP booted in
+- Targets: x86_64 under QEMU 11.1 (all 72 tests). aarch64le: QNX's Raspberry Pi 4 BSP booted in
   QEMU's `raspi4b` machine (4x Cortex-A72), 15 smoke checks pass
   ([log](docs/results/smoke-aarch64le-rpi4-qemu.txt), [how](#aarch64-raspberry-pi-4-image)).
 
@@ -381,6 +437,12 @@ dispatch layer's timeout for `ResMgr`), and turns signals into Python exceptions
   without a lock.
 - **`read`, `write` and (opt-in) `devctl` reach Python.** `select`/`poll` notification,
   directories, `mmap` and `xtype` reads aren't supported yet; they get `ENOSYS` or the iofunc default.
+  **Roadmap:** `ionotify` (so clients using `select`/`poll`, as most CAN and middleware stacks
+  do, can be tested), directories, then jitter profiles on `MockDevice.delay`.
+- **`MockDevice` polls for shutdown, not for requests.** Its loop waits with a 100 ms timeout so
+  `close()` can stop it; requests are answered as soon as they arrive.
+- **No real hardware yet.** Everything ran under QEMU (x86_64 TCG and the Raspberry Pi 4 BSP on
+  `raspi4b`). Timing numbers are for comparing rows, not absolutes.
 - **Timed-out `ResMgr` clients wait for the handler.** A client whose `read()` times out or is
   signalled stays blocked until the Python handler answers, because the unblock pulse is only
   seen between requests. Keep handlers short.
