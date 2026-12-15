@@ -64,6 +64,6 @@ test_unknown_argument_is_rejected (test_mcp.McpProtocol.test_unknown_argument_is
 test_unknown_method_and_tool (test_mcp.McpProtocol.test_unknown_method_and_tool) ... ok
 
 ----------------------------------------------------------------------
-Ran 64 tests in 29.967s
+Ran 64 tests in 31.794s
 
 OK
