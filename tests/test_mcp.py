@@ -94,7 +94,7 @@ class McpProtocol(unittest.TestCase):
         self.assertIn("missing required argument(s): path", text)
         w = Client("--allow-write")
         self.addCleanup(w.close)
-        for args in ({}, {"data": "x", "data_hex": "78"}):
+        for args in ({}, {"data": None}, {"data": "x", "data_hex": "78"}):
             r, text = w.call("qnx_write", path="/dev/null", **args)
             self.assertTrue(r["isError"], args)
             self.assertIn("exactly one of data", text)

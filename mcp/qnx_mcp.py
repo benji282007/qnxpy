@@ -179,14 +179,14 @@ def _text(data):
 
 
 def _bytes_arg(args, key="data", hex_key="data_hex"):
-    if args.get(hex_key):
+    if args.get(hex_key) is not None:
         return bytes.fromhex(args[hex_key])
     return str(args.get(key, "")).encode()
 
 
 def _need_payload(args):
     """qnx_write and qnx_send must say what to send: no silent empty writes."""
-    if ("data" in args) == ("data_hex" in args):
+    if (args.get("data") is None) == (args.get("data_hex") is None):
         raise ToolError("give exactly one of data (text) or data_hex")
 
 
