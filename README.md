@@ -292,10 +292,11 @@ rejects unknown or missing arguments.
 
 ## The MicroPython port
 
-We found no earlier public MicroPython port for QNX. It's four small, upstreamable patches
-([ports/micropython/patches](ports/micropython/patches)) against
+We found no earlier public MicroPython port for QNX. It's four small patches ([ports/micropython/patches](ports/micropython/patches)) against
 [micropython/micropython](https://github.com/micropython/micropython)
-(commit in [UPSTREAM_COMMIT](ports/micropython/UPSTREAM_COMMIT)):
+(commit in [UPSTREAM_COMMIT](ports/micropython/UPSTREAM_COMMIT)). **`0001`, `0002` and `0004` are
+submitted upstream as [micropython#20127](https://github.com/micropython/micropython/pull/20127)**;
+`0003` follows once it has an in-tree test.
 
 1. **`0001`, platform support:** `sys.platform == "qnx"`; QNX's `struct dirent` has no `d_type`,
    so the patch doesn't assume it. It also adds a `qnx` variant of the unix port:
