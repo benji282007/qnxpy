@@ -7,6 +7,6 @@ S=(-i "$K" -p 2222 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -
 cd "$(dirname "$0")"
 case "$1" in
   push) ssh "${S[@]}" root@127.0.0.1 "mkdir -p /tmp/qnxpy" &&
-        scp -q "${S[@]/-p/-P}" build/x86_64/* examples/*.py tools/*.py $(ls tests/*.py 2>/dev/null) root@127.0.0.1:/tmp/qnxpy/ ;;
+        scp -q "${S[@]/-p/-P}" build/x86_64/* examples/*.py tools/*.py demo.sh examples/sensor_c.c $(ls tests/*.py 2>/dev/null) root@127.0.0.1:/tmp/qnxpy/ ;;
   run)  shift; ssh "${S[@]}" root@127.0.0.1 "cd /tmp/qnxpy && export PYTHONPATH=/tmp/qnxpy PATH=/tmp/qnxpy:\$PATH; $*" ;;
 esac
