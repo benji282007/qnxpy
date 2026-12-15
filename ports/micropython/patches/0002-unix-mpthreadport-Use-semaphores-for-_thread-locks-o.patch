@@ -1,5 +1,5 @@
-From 16c85a2581a883a469e42dc289c773d910da97d3 Mon Sep 17 00:00:00 2001
-From: benji282007 <benjaminchacko28@gmail.com>
+From a6585292bc9eb2368107deb1cdcbe652c2199592 Mon Sep 17 00:00:00 2001
+From: benji282007 <261391279+benji282007@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 07:49:16 +0400
 Subject: [PATCH 2/3] unix/mpthreadport: Use semaphores for _thread locks on
  QNX.
@@ -11,7 +11,7 @@ so on QNX implement mp_thread_mutex_t with a POSIX semaphore. Recursive
 mutexes keep using pthread mutexes. Fixes thread/thread_lock5.py and
 thread/thread_heap_lock.py on QNX.
 
-Signed-off-by: benji282007 <benjaminchacko28@gmail.com>
+Signed-off-by: benji282007 <261391279+benji282007@users.noreply.github.com>
 ---
  ports/unix/mpthreadport.c | 51 +++++++++++++++++++++++++++++++++------
  ports/unix/mpthreadport.h |  8 ++++++

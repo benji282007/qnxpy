@@ -1,5 +1,5 @@
-From 85a208aa31b6573a8b297147050315a564d0310a Mon Sep 17 00:00:00 2001
-From: benji282007 <benjaminchacko28@gmail.com>
+From 16da4efef9dfe8db6c93e767328d3af950d8d6cc Mon Sep 17 00:00:00 2001
+From: benji282007 <261391279+benji282007@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 08:32:02 +0400
 Subject: [PATCH 3/3] unix/mpthreadport: Let GC scan threads parked in blocking
  calls.
@@ -21,7 +21,7 @@ thread's registers (setjmp) and stack pointer; gc_others() then scans
 that range directly instead of signalling.  exit() takes thread_mutex,
 so it waits for any collection that is still scanning the stack.
 
-Signed-off-by: benji282007 <benjaminchacko28@gmail.com>
+Signed-off-by: benji282007 <261391279+benji282007@users.noreply.github.com>
 ---
  ports/unix/mpthreadport.c | 64 +++++++++++++++++++++++++++++++++++++++
  ports/unix/mpthreadport.h |  5 +++
