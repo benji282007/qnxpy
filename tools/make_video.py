@@ -192,9 +192,20 @@ RATE = 44100
 
 def speak(text, tmp, key):
     """Render one section's voice-over with macOS `say`; return (path to wav, seconds)."""
-    voice = os.environ.get("QNXPY_VOICE", "Ava (Premium)")
     aiff, wav = os.path.join(tmp, "v%02d.aiff" % key), os.path.join(tmp, "v%02d.wav" % key)
-    subprocess.run(["say", "-v", voice, "-r", "172", "-o", aiff, text], check=True)
+    if os.environ.get("QNXPY_TTS") == "kokoro":     # Kokoro-82M (local, free): KOKORO_PY, KOKORO_MODELS
+        py = os.path.expanduser(os.environ.get("KOKORO_PY", "~/Projects/firebase/video/tts/venv/bin/python"))
+        models = os.path.expanduser(os.environ.get("KOKORO_MODELS", "~/Projects/firebase/video/tts/models"))
+        code = ("import sys, soundfile as sf\nfrom kokoro_onnx import Kokoro\n"
+                "k = Kokoro(sys.argv[1] + '/kokoro-v1.0.onnx', sys.argv[1] + '/voices-v1.0.bin')\n"
+                "a, r = k.create(sys.argv[2], voice=sys.argv[3], speed=1.0, lang='en-us')\n"
+                "sf.write(sys.argv[4], a, r)\n")
+        aiff = os.path.join(tmp, "k%02d.wav" % key)
+        subprocess.run([py, "-I", "-c", code, models, text, os.environ.get("QNXPY_VOICE", "am_michael"), aiff],
+                       check=True)
+    else:
+        voice = os.environ.get("QNXPY_VOICE", "Ava (Premium)")
+        subprocess.run(["say", "-v", voice, "-r", "172", "-o", aiff, text], check=True)
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", aiff, "-ac", "1", "-ar", str(RATE),
                     "-c:a", "pcm_s16le", wav], check=True)
     import wave
